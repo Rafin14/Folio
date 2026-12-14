@@ -21,7 +21,9 @@ OCR can run automatically in the background or on demand. Extracted text is sear
 
 OCR works best with printed English. Handwriting, mathematics, other languages and complex layouts may produce inaccurate results. Review extracted text before using it.
 
-Hardware acceleration depends on device and model compatibility; CPU fallback keeps OCR available. XNNPACK accelerates CPU execution. GPU execution is not guaranteed.
+Scan and PDF recognition choose a CPU thread limit at the start of each page. The maximum is two, four or six threads, estimated from available cores, memory and Android's media performance class. Low battery, Battery Saver, heat, recent interaction and scanning can lower it. The camera corner detector and PDF layout model use separate settings.
+
+On Exynos devices, page OCR runs on CPU in a separate process. If that process disconnects during automatic recognition, Folio pauses automatic OCR. Retry the page manually before turning automatic OCR back on. Other devices may request hardware acceleration. Actual execution depends on the device, driver and model.
 
 ## PDF layout analysis
 

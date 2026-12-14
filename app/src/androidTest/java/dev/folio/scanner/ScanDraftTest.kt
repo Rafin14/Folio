@@ -29,7 +29,16 @@ class ScanDraftTest {
             restored.discardDraft(id); assertTrue(restored.drafts(doc).isEmpty()); assertTrue(repo.dao.pages(doc).isEmpty())
             assertFalse(File(context.filesDir,"scan-drafts/$id").exists())
             val accepted=repo.stageScan(doc,ByteArrayInputStream(bytes))
-            repo.cropDraft(accepted,corners); repo.acceptDraft(accepted,Enhancement("No Shadow"),90)
+            repo.cropDraft(accepted,corners)
+            try {
+                repo.acceptDraft(accepted, Enhancement(), 45)
+                fail("Invalid rotation must leave only a recoverable draft")
+            } catch (_: IllegalArgumentException) {
+                assertTrue(repo.dao.pages(doc).isEmpty())
+                assertEquals(0, repo.dao.document(doc)!!.pageCount)
+                assertArrayEquals(bytes, File(repo.draft(accepted).original).readBytes())
+            }
+            repo.acceptDraft(accepted,Enhancement("No Shadow"),90)
             val page=repo.dao.pages(doc).single(); assertEquals(accepted,page.id); assertTrue(page.width > page.height)
             assertArrayEquals(bytes,File(page.originalImageUri).readBytes()); assertTrue(repo.drafts(doc).isEmpty())
             val replacement=repo.stageScan(doc,ByteArrayInputStream(bytes),replacement=accepted)

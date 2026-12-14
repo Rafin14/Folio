@@ -80,11 +80,11 @@ class RecycleRepositoryTest {
             val record=repo.dao.page(page)!!; val file=File(record.thumbnailUri)
             val old=Bitmap.createBitmap(160,100,Bitmap.Config.ARGB_8888)
             try { file.outputStream().use { old.compress(Bitmap.CompressFormat.JPEG,80,it) } } finally { old.recycle() }
-            val path=repo.thumbnail(record); val first=ThumbnailCache.load(path)!!; val modified=file.lastModified()
+            val path=record.thumbnailUri; val first=ThumbnailCache.load(record,repo)!!; val modified=file.lastModified()
             assertTrue(first.width<=768 && first.height<=768); assertEquals(record.width.toDouble()/record.height,first.width.toDouble()/first.height,.01)
             val pixel=first.getPixel(first.width/2,first.height/2)
             assertTrue(kotlin.math.abs(Color.red(pixel)-Color.green(pixel))<=3); assertTrue(kotlin.math.abs(Color.green(pixel)-Color.blue(pixel))<=3)
-            assertEquals(path,repo.thumbnail(record)); assertEquals(modified,file.lastModified()); assertSame(first,ThumbnailCache.load(path))
+            assertEquals(path,repo.thumbnail(record)); assertEquals(modified,file.lastModified()); assertSame(first,ThumbnailCache.load(record,repo))
             repo.delete(id); assertEquals(path,repo.thumbnail(record)); assertTrue(file.exists())
         } finally { repo.purgeForTest(id); db.close() }
     }

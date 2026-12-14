@@ -163,6 +163,13 @@ class ReleaseScreenshotsTest {
             compose.onNodeWithText("AMOLED", substring = false).performScrollTo().performClick()
             compose.onNodeWithContentDescription("Back").performClick()
             compose.activityRule.scenario.recreate()
+            // Recreation restores the previous layout and lazy-list anchor. Explicitly
+            // select the grid and reveal the fixtures even on a populated emulator.
+            compose.waitUntil(20000) { compose.onNodeWithText("Search documents").isDisplayed() }
+            if (compose.onNodeWithContentDescription("Grid view").isDisplayed()) {
+                compose.onNodeWithContentDescription("Grid view").performClick()
+            }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
             val rail = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText(primary.title)))
             compose.waitUntil(20000) {
                 rail.isDisplayed()
@@ -242,9 +249,12 @@ class ReleaseScreenshotsTest {
             compose.runOnUiThread { blur.value = false }
             val opaque = capture("gallery-opaque")
             try {
-                val y = print.center.y.toInt()
-                val peak = (print.right.toInt() + 6 until add.left.toInt() - 6).maxOfOrNull { x ->
-                    Color.red(frosted.getPixel(x, y)) - Color.red(opaque.getPixel(x, y))
+                // The translucent tray may cover a row gutter at its center. Sample the
+                // space between its buttons across their height, avoiding the tray rim.
+                val band = (print.top.toInt() + 6) until (print.bottom.toInt() - 6)
+                val columns = (print.right.toInt() + 6) until (add.left.toInt() - 6)
+                val peak = if (band.isEmpty() || columns.isEmpty()) null else band.maxOf { y ->
+                    columns.maxOf { x -> Color.red(frosted.getPixel(x, y)) - Color.red(opaque.getPixel(x, y)) }
                 }
                 assertTrue("Bright page detail must tint the tray through blur ($peak)", (peak ?: 0) > 20)
             } finally { frosted.recycle(); opaque.recycle() }

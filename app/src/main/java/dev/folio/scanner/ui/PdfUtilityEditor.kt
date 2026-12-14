@@ -134,13 +134,21 @@ internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:Lib
         LaunchedEffect(page.rotation) { if((rotationTarget.toInt()%360)!=page.rotation) rotationTarget+=90f }
         val angle by animateFloatAsState(rotationTarget,tween(240),label="Page rotation")
         LaunchedEffect(page.id,page.replacement,page.rotation) {
-            try { if(image!=null) delay(250); val loaded=utility.preview(id,page); val old=image; image=loaded; displayedRotation=rotationTarget; old?.recycle() } catch(t:CancellationException) { throw t } catch(t:Exception) { error="Could not render this page." }
+            try { val loaded=utility.preview(id,page); val old=image; image=loaded; displayedRotation=rotationTarget; old?.recycle() } catch(t:CancellationException) { throw t } catch(t:Exception) { error="Could not render this page." }
         }
         DisposableEffect(page.id) { onDispose { image?.recycle() } }
         var stroke by remember(page.id) { mutableStateOf(emptyList<InkPoint>()) }
         val latestPage by rememberUpdatedState(page)
         val bitmap=image
-        if(bitmap==null) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { if(error.isBlank()) CircularProgressIndicator() else Text(error) }
+        if(bitmap==null) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+            val cached = remember(id, page) { cachedPdfGalleryPreview(id, page) }
+            when {
+                error.isNotBlank() -> Text(error)
+                cached != null -> androidx.compose.foundation.Image(cached.asImageBitmap(), "PDF page preview",
+                    Modifier.fillMaxSize().padding(12.dp))
+                else -> DestinationLoading("Loading PDF page", Modifier.fillMaxSize())
+            }
+        }
         else {
             val aspect=bitmap.width.toFloat()/bitmap.height
             var zoom by rememberSaveable(page.id) {mutableFloatStateOf(1f)}

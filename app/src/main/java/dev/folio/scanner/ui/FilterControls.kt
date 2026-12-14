@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import dev.folio.scanner.processing.Enhancement
+import kotlin.math.roundToInt
 
 internal class FilterEdits(initial: String) {
     private var steps by mutableStateOf(listOf(initial))
@@ -131,6 +133,24 @@ internal fun FilterPicker(edits: FilterEdits, enabled: Boolean = true, showHisto
         }
     }
 }
+
+@Composable
+internal fun CleanupControls(edits: FilterEdits, enabled: Boolean) {
+    val strength = edits.settings.cleanup
+    FolioRulerDial("Cleanup", strength.toFloat(), 0f..100f, Enhancement.BALANCED.toFloat(),
+        change = { edits.preview(edits.settings.copy(cleanup = it.roundToInt())) },
+        finished = edits::commit, enabled = enabled,
+        displayValue = if (strength == 0) "Off" else "$strength%")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((name, level) in cleanupPresets) {
+            FilterChip(selected = strength == level, enabled = enabled, shape = CircleShape,
+                onClick = { edits.apply(edits.settings.copy(cleanup = level)) },
+                label = { Text(name, style = MaterialTheme.typography.labelMedium) })
+        }
+    }
+}
+
+private val cleanupPresets = listOf("Gentle" to 25, "Balanced" to Enhancement.BALANCED, "Strong" to 85)
 
 @Composable
 internal fun FilterHistoryControls(edits: FilterEdits, enabled: Boolean) {

@@ -17,12 +17,70 @@ import java.io.*
 
 class ScanDraftUiTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+    @Test fun cleanupAndTrailingAcceptAction() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val repo = EntryPointAccessors.fromApplication(context, PdfWorkerDependencies::class.java).pdfs().documents
+        val bitmap = Bitmap.createBitmap(900, 1200, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawText("Invoice No. 21, balance 15.09", 65f, 125f, Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 43f })
+        val bytes = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it); it.toByteArray() }
+        bitmap.recycle()
+        val name = "Cleanup test " + java.util.UUID.randomUUID().toString().take(6)
+        val doc = runBlocking { repo.create(name) }
+        fun click(label: String) {
+            compose.waitUntil(30000) { compose.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(label).performClick()
+        }
+        fun screenshot(name: String) {
+            if (InstrumentationRegistry.getArguments().getString("captureCleanup") != "true") return
+            compose.waitForIdle()
+            // Capture the settled platform frame after Compose has advanced its test clock.
+            instrumentation.waitForIdleSync()
+            android.os.SystemClock.sleep(500)
+            androidx.test.uiautomator.UiDevice.getInstance(instrumentation)
+                .takeScreenshot(File(context.getExternalFilesDir(null), "$name.png"))
+        }
+        try {
+            runBlocking {
+                val id = repo.stageScan(doc, bytes.inputStream())
+                repo.cropDraft(id, Geometry.full)
+            }
+            click(name)
+            click("Continue unfinished scan")
+            click("Confirm crop")
+            compose.waitUntil(30000) { compose.onAllNodes(hasText("Accept page") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Black & White").performScrollTo().performClick()
+            compose.waitUntil(30000) { compose.onAllNodes(hasText("Accept page") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            screenshot("accept")
+            val accept = compose.onNodeWithText("Accept page").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val redo = compose.onNodeWithContentDescription("Redo filter edit").fetchSemanticsNode().boundsInRoot
+            assertTrue(accept.left >= redo.right)
+            assertTrue(kotlin.math.abs(accept.center.y - redo.center.y) < 4f)
+            compose.onNodeWithText("Adjustments").performScrollTo().performClick()
+            compose.onNodeWithText("Balanced").assertIsSelected()
+            screenshot("cleanup")
+            compose.onNodeWithText("Strong").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithContentDescription("Undo filter edit").performClick()
+            compose.onNodeWithText("Balanced").assertIsSelected()
+            compose.onNodeWithContentDescription("Redo filter edit").performClick()
+            compose.onNodeWithText("Strong").assertIsSelected()
+            click("Done")
+            click("Accept page")
+            compose.waitUntil(30000) { compose.onAllNodesWithText("Page 1").fetchSemanticsNodes().isNotEmpty() }
+            val saved = runBlocking { repo.dao.pages(doc).single() }
+            assertEquals(85, dev.folio.scanner.processing.Enhancement.parse(saved.enhancement).cleanup)
+        } finally { runBlocking { repo.purgeForTest(doc) } }
+    }
+
     @Test fun backConfirmsEveryUnsavedStageRecreationRetakeAndManualFallback() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val repo=EntryPointAccessors.fromApplication(instrumentation.targetContext,PdfWorkerDependencies::class.java).pdfs().documents
         val bitmap=Bitmap.createBitmap(600,800,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
         val bytes=try { ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG,95,it); it.toByteArray() } } finally { bitmap.recycle() }
-        val doc=runBlocking { repo.create("Unfinished scan UI") }
+        val name = "Unfinished scan UI " + java.util.UUID.randomUUID().toString().take(8)
+        val doc=runBlocking { repo.create(name) }
         val draft=runBlocking {
             repo.stageScan(doc,ByteArrayInputStream(bytes)).also { id ->
                 repo.cropDraft(id, Geometry.full.map { Corner(.25 + it.x / 2, .25 + it.y / 2) })
@@ -35,8 +93,8 @@ class ScanDraftUiTest {
         }
         fun ready() { compose.waitUntil(30000) { compose.onAllNodes(hasText("Accept page") and isEnabled()).fetchSemanticsNodes().isNotEmpty() } }
         try {
-            compose.waitUntil(15000) { compose.onAllNodesWithText("Unfinished scan UI").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Unfinished scan UI").performClick()
+            compose.waitUntil(15000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(name).performClick()
             compose.waitUntil(15000) { compose.onAllNodesWithText("Continue unfinished scan").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Continue unfinished scan").performClick()
             compose.waitUntil(15000) { compose.onAllNodes(hasText("Confirm crop") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }

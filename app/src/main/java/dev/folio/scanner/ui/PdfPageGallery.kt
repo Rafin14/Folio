@@ -2,6 +2,7 @@
 package dev.folio.scanner.ui
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import android.content.Intent
 import android.content.ClipData
 import android.print.PrintManager
@@ -23,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -38,19 +38,30 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.folio.scanner.pdf.UtilityPage
+import dev.folio.scanner.data.Page
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+private data class PdfPreviewKey(val session: String, val page: UtilityPage)
+private val pdfPreviews = object : LruCache<PdfPreviewKey, Bitmap>(8 * 1024 * 1024) {
+    override fun sizeOf(key: PdfPreviewKey, value: Bitmap) = value.allocationByteCount
+}
+
+internal fun cachedPdfGalleryPreview(session: String, page: UtilityPage): Bitmap? =
+    pdfPreviews.get(PdfPreviewKey(session, page))
+
 /** Browse the existing temporary PDF copy, without creating Room documents or pages. */
 @Composable
 internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,managed:Boolean,
-    model:LibraryViewModel,selectedPage:Int,back:()->Unit,saveToFolio:(()->Unit)?=null,saving:Boolean=false,reordered:(List<UtilityPage>)->Unit={},searchMatch:Boolean=false,openPage:(Int)->Unit) {
+    model:LibraryViewModel,selectedPage:Int,back:()->Unit,saveToFolio:(()->Unit)?=null,saving:Boolean=false,reordered:(List<UtilityPage>)->Unit={},searchMatch:Boolean=false,sourcePages:List<Page> = emptyList(),galleryReady:()->Unit = {},openPage:(Int)->Unit) {
     val context=LocalContext.current
     val preferences=remember { context.getSharedPreferences("appearance",0) }
     var grid by rememberSaveable { mutableStateOf(preferences.getBoolean("pdfGalleryGrid",true)) }
     var selectedIds by rememberSaveable(id) {mutableStateOf(emptyList<String>())}
     var menu by remember {mutableStateOf(false)}
+    var pageMenu by remember(id) { mutableStateOf<String?>(null) }
+    var movingPage by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var exportIds by rememberSaveable {mutableStateOf(emptyList<String>())}
     var message by remember {mutableStateOf("")}
     val busy by model.busy.collectAsStateWithLifecycle()
@@ -72,54 +83,92 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
     }}
     val rendering=remember(id) {Mutex()}
     var ordered by remember(id,pages) {mutableStateOf(pages)}
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = selectedPage.coerceAtLeast(0))
     val activePage = pages.getOrNull(selectedPage)?.id
     val originalOrder = remember(ordered) { ordered.sortedBy(UtilityPage::source) }
     fun updateOrder(newOrder: List<UtilityPage>) {
-        model.utility.updatePages(id, newOrder)
-        ordered = newOrder
-        reordered(ordered)
+        model.run {
+            withContext(Dispatchers.IO) { model.utility.updatePages(id, newOrder) }
+            ordered = newOrder
+            reordered(newOrder)
+        }
     }
-    LaunchedEffect(id, searchMatch, activePage) {
-        if (searchMatch) ordered.indexOfFirst { it.id == activePage }.takeIf { it >= 0 }?.let { gridState.scrollToItem(it) }
+    // UtilityPage.source is one-based and stable across reordering. A changed
+    // page must go through the editor renderer so ink and replacements survive.
+    fun stored(page: UtilityPage): Page? =
+        if (page.unchangedSource) sourcePages.getOrNull(page.source - 1) else null
+
+    fun cached(page: UtilityPage): Bitmap? = cachedPdfGalleryPreview(id, page)
+        ?: stored(page)?.let { ThumbnailCache.peek(it.thumbnailUri) }
+
+    suspend fun load(page: UtilityPage): Bitmap? {
+        cached(page)?.let { return it }
+        val key = PdfPreviewKey(id, page)
+        return try {
+            stored(page)?.let { source ->
+                ThumbnailCache.load(source, model.repository)?.let { return it }
+            }
+            rendering.withLock {
+                pdfPreviews.get(key) ?: model.utility.galleryPreview(id, page).also { pdfPreviews.put(key, it) }
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+    }
+    val window = previewWindow(grid, minCell = 150, gap = 12, listHeight = 148)
+    val firstPreviews = initialViewportPreviews(id, ordered, window,
+        target = { items ->
+            if (searchMatch || selectedPage > 0) items.indexOfFirst { it.id == activePage }
+            else gridState.firstVisibleItemIndex
+        },
+        layoutReady = { gridState.layoutInfo.visibleItemsInfo.isNotEmpty() },
+        beforeLoad = { if (it >= 0 && (searchMatch || selectedPage > 0) && gridState.firstVisibleItemIndex != it) gridState.requestScrollToItem(it) },
+        cached = ::cached,
+        load = ::load)
+    if (firstPreviews.ready) SideEffect { galleryReady() }
+    movingPage?.let { key ->
+        val index = ordered.indexOfFirst { it.id == key }
+        if (index >= 0) MovePageDialog(index + 1, ordered.size, { movingPage = null }) { destination ->
+            val moves = ordered.toMutableList()
+            moves.add(destination - 1, moves.removeAt(index))
+            movingPage = null
+            updateOrder(moves)
+        }
     }
     BackHandler {if(selection.isNotEmpty()) selectedIds=emptyList() else if(!busy && !saving) back()}
-    val backdrop = rememberDockBackdrop(true)
+    val backdrop = rememberDockBackdrop(true, sampleScale = .5f)
     val pageDetails = "${pages.size} pages · ${if(managed) "Folio PDF" else "Device PDF"}"
     val save = saveToFolio.takeIf { selection.isEmpty() }
     val saveLabel = if (saving) "Saving…" else "Save to Folio"
     Scaffold(topBar = {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 420.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val compactSaveWidth = maxWidth * .58f
-            Column {
-                FolioTopBar(title = { Column {
-                    Text(if (selection.isEmpty()) title else "${selection.size} selected",
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!compact) Text(pageDetails, style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } }, navigationIcon = {
-                    IconButton(onClick = { if (selection.isNotEmpty()) selectedIds = emptyList() else back() },
-                        enabled = !saving && !busy) {
-                        Icon(if (selection.isEmpty()) Icons.AutoMirrored.Filled.ArrowBack else Icons.Outlined.Close,
-                            if (selection.isEmpty()) "Back" else "Clear PDF selection")
+        DocumentGlassHeader(backdrop) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 420.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val compactSaveWidth = maxWidth * .58f
+                Column {
+                    FolioTopBar(title = {
+                        DocumentBarTitle(title, if (selection.isEmpty()) null else "${selection.size} selected")
+                    }, expandedHeight = documentBarHeight(), transparent = true, navigationIcon = {
+                        IconButton(onClick = { if (selection.isNotEmpty()) selectedIds = emptyList() else back() },
+                            enabled = !saving && !busy) {
+                            Icon(if (selection.isEmpty()) Icons.AutoMirrored.Filled.ArrowBack else Icons.Outlined.Close,
+                                if (selection.isEmpty()) "Back" else "Clear PDF selection")
+                        }
+                    }, actions = {
+                        IconButton(onClick = { grid = !grid; preferences.edit { putBoolean("pdfGalleryGrid", grid) } },
+                            enabled = !busy) {
+                            Icon(if (grid) Icons.AutoMirrored.Filled.List else Icons.Outlined.GridView, if (grid) "List view" else "Grid view")
+                        }
+                        FolioOverflowButton("PDF gallery menu", { menu = true }, enabled = !busy)
+                        if (!compact && save != null) FilledTonalButton(onClick = save, enabled = !saving && !busy) { Text(saveLabel) }
+                    })
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(pageDetails, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (compact && save != null) FilledTonalButton(onClick = save, enabled = !saving && !busy,
+                            modifier = Modifier.widthIn(max = compactSaveWidth),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { Text(saveLabel) }
                     }
-                }, actions = {
-                    IconButton(onClick = { grid = !grid; preferences.edit { putBoolean("pdfGalleryGrid", grid) } },
-                        enabled = !busy) {
-                        Icon(if (grid) Icons.AutoMirrored.Filled.List else Icons.Outlined.GridView, if (grid) "List view" else "Grid view")
-                    }
-                    FolioOverflowButton("PDF gallery menu", { menu = true }, enabled = !busy, backdrop = backdrop)
-                    if (!compact && save != null) FilledTonalButton(onClick = save, enabled = !saving && !busy) { Text(saveLabel) }
-                })
-                if (compact) Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(pageDetails, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (save != null) FilledTonalButton(onClick = save, enabled = !saving && !busy,
-                        modifier = Modifier.widthIn(max = compactSaveWidth),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { Text(saveLabel) }
                 }
             }
         }
@@ -166,52 +215,69 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
             }
         }
     }}) {padding ->
-        ReorderablePageGrid(
+        if (searchMatch && !firstPreviews.ready) DestinationLoading("Loading PDF pages", Modifier.fillMaxSize().padding(padding))
+        else ReorderablePageGrid(
             gridState, ordered.map { it.id }, padding.calculateBottomPadding(),
-            Modifier.fillMaxSize().dockContentPadding(padding, true).then(backdrop?.source ?: Modifier).padding(horizontal = 16.dp),
+            Modifier.fillMaxSize().dockContentPadding(padding, true, underHeader = true)
+                .then(backdrop?.source ?: Modifier).padding(horizontal = 16.dp),
             enabled = selection.isEmpty() && !busy,
+            topOverlay = padding.calculateTopPadding(),
             drop = { order ->
                 updateOrder(order.map { key -> ordered.first { it.id == key } })
             },
             preview = { key ->
                 ordered.firstOrNull { it.id == key }?.let { page ->
-                    val bitmap by produceState<Bitmap?>(null, id, page) {
-                        value = try { rendering.withLock { model.utility.galleryPreview(id, page) } }
-                        catch (cancel: CancellationException) { throw cancel }
-                        catch (_: Exception) { null }
+                    val bitmap by produceState(cached(page), id, page) {
+                        if (value == null) value = load(page)
                     }
                     bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) }
                 }
             }
         ) { dragging, target ->
             LazyVerticalGrid(if(grid) GridCells.Adaptive(150.dp) else GridCells.Fixed(1), Modifier.fillMaxSize().semantics { contentDescription="PDF page gallery" }, state=gridState,
-                contentPadding=PaddingValues(top=16.dp,bottom=padding.calculateBottomPadding()+12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                contentPadding=PaddingValues(top=padding.calculateTopPadding()+16.dp,bottom=padding.calculateBottomPadding()+12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 itemsIndexed(ordered,key={_,page -> page.id}) {index,page ->
                 var failed by remember(id,page) {mutableStateOf(false)}
-                val image by produceState<Bitmap?>(null,id,page) {
-                    try {value=rendering.withLock {model.utility.galleryPreview(id,page)}}
-                    catch(cancel:CancellationException) {throw cancel}
-                    catch(_:Exception) {failed=true}
+                val prepared = firstPreviews.bitmaps?.get(page) ?: if (firstPreviews.ready) cached(page) else null
+                val loaded by key(id, page) {
+                    produceState<Bitmap?>(prepared, firstPreviews.ready) {
+                        if (firstPreviews.ready && value == null) {
+                            value = prepared ?: if (firstPreviews.bitmaps?.containsKey(page) == true) null
+                                else load(page)
+                            failed = value == null
+                        }
+                    }
                 }
+                val image = prepared ?: loaded
                 val checked=page.id in selection
                 val selected=checked || selection.isEmpty() && page.id==activePage
                 val matched = searchMatch && page.id == activePage
                 val caption=if(dragging!=null && target==page.id && dragging!=page.id) "Move to position ${index+1}" else "Page ${index+1}"
+                @Composable fun PageMenu() {
+                    FolioOverflowButton("Actions for PDF page ${index + 1}", { pageMenu = page.id },
+                        enabled = !busy && !saving && selection.isEmpty())
+                    FolioOverflowMenu(pageMenu == page.id, { pageMenu = null }, "Page ${index + 1}") {
+                        FolioMenuItem("Move page to...", onClick = { pageMenu = null; movingPage = page.id },
+                            enabled = ordered.size > 1 && !busy && !saving)
+                    }
+                }
                 Column(Modifier.animateItem().graphicsLayer { alpha = if (dragging == page.id) .30f else 1f }) {
                     Surface(onClick={if(selection.isEmpty()) openPage(index) else toggle(page.id)},enabled=!busy,shape=MaterialTheme.shapes.medium,
                         color=if(selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                         border=BorderStroke(if(matched) 3.dp else if(selected || target==page.id) 2.dp else 1.dp,if(matched || selected || target==page.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier=Modifier.semantics {contentDescription="Open PDF page ${index+1}";this.selected=selected;stateDescription=if(failed) "Preview unavailable" else if(image==null) "Loading preview" else "Preview loaded"}) {
+                        modifier=Modifier.semantics {contentDescription="Open PDF page ${index+1}";this.selected=selected;stateDescription=if(failed) "Preview unavailable" else if(image==null || firstPreviews.opacity.value < .99f) "Loading preview" else "Preview loaded"}) {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Box((if(grid) Modifier.fillMaxWidth().aspectRatio(.75f) else Modifier.size(96.dp,128.dp)).padding(6.dp),contentAlignment=Alignment.Center) {
-                            image?.let {Image(it.asImageBitmap(),"PDF page ${index+1} thumbnail",Modifier.fillMaxSize())}
-                                ?: if(failed) Text("Preview unavailable",style=MaterialTheme.typography.bodySmall) else CircularProgressIndicator(Modifier.size(24.dp))
+                            if (image != null) Image(image.asImageBitmap(), "PDF page ${index + 1} thumbnail",
+                                Modifier.fillMaxSize().galleryPreviewAlpha(firstPreviews.opacity))
+                            else if (failed) Text("Preview unavailable", style = MaterialTheme.typography.bodySmall)
                             if (matched) SearchMatchBadge(Modifier.align(Alignment.BottomCenter).padding(4.dp), compact = !grid)
                         }
-                        if(!grid) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});Text(caption,Modifier.weight(1f).padding(8.dp),style=MaterialTheme.typography.titleMedium);Icon(Icons.Outlined.ChevronRight,null,Modifier.padding(end=12.dp))}
+                        if(!grid) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});AdaptiveName(caption, Modifier.weight(1f).padding(horizontal = 8.dp), minimumSp = 12); PageMenu()}
                         }
                     }
-                    if(grid) Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});Text(caption,style=MaterialTheme.typography.titleSmall,color=if(target==page.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)}
+                    if(grid) Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});AdaptiveName(caption, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, minimumSp = 12,
+                        color = if (target == page.id) MaterialTheme.colorScheme.primary else LocalContentColor.current); PageMenu() }
                 }
             }
         }

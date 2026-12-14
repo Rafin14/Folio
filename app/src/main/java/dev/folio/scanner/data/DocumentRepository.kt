@@ -472,13 +472,44 @@ class DocumentRepository @Inject constructor(
     }
     suspend fun acceptDraft(id: String, enhancement: Enhancement, rotation: Int, layout: PageLayout? = null): String = withContext(NonCancellable) {
         val draft = draft(id)
-        File(draft.original).inputStream().use { importImage(draft.documentId, it, id, detectDocument = false) }
-        edit(id, decodeCorners(draft.crop), enhancement, rotation, enqueueOcr=false, layout=layout ?: draft.replacement?.let { dao.page(it)?.layout() })
+        val paper = layout ?: draft.replacement?.let { dao.page(it)?.layout() }
+        val existing = mutation.withLock {
+            withContext(Dispatchers.IO) {
+                val page = dao.page(id)
+                if (page == null) publishScan(draft, enhancement, rotation, paper ?: PageLayout())
+                else require(page.documentId == draft.documentId)
+                page != null
+            }
+        }
+        // Recover an interrupted acceptance, including drafts created with the old two-step importer.
+        if (existing) edit(id, decodeCorners(draft.crop), enhancement, rotation, enqueueOcr=false, layout=paper)
         draft.replacement?.takeIf { dao.page(it) != null }?.let { replacePage(it, id, inheritSize=false) }
         withContext(Dispatchers.IO) { check(draftDirectory(id).deleteRecursively()) { "Scan saved; temporary cleanup failed." } }
         queueOcr(id)
         id
     }
+    /** Called under mutation. The durable draft remains the recovery copy until publication succeeds. */
+    private suspend fun publishScan(draft: ScanDraft, enhancement: Enhancement, rotation: Int, paper: PageLayout) {
+        val doc = activeDocument(draft.documentId)
+        val original = File(directory(doc.id), "originals/${draft.id}.source")
+        val files = mutableListOf(original)
+        try {
+            File(draft.original).copyTo(original, overwrite = true)
+            val page = Page(draft.id, doc.id, dao.pages(doc.id).size, original.path, original.path,
+                original.path, 0, 0, crop = draft.crop, originalPosition = dao.nextOriginalPosition(doc.id))
+            val rendered = renderPageEdit(page, paper, enhancement = enhancement, rotation = rotation)
+            files += File(rendered.processedImageUri)
+            files += File(rendered.thumbnailUri)
+            database.withTransaction {
+                dao.save(rendered)
+                dao.save(doc.copy(pdfRevision = 0, pageCount = rendered.position + 1, modifiedAt = System.currentTimeMillis()))
+            }
+        } catch (failure: Throwable) {
+            discardUnreferenced(doc.id, files)
+            throw failure
+        }
+    }
+
     private suspend fun purge(id: String) = withContext(Dispatchers.IO) {
         androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("ocr-$id").result.get()
         drafts(id).forEach { check(draftDirectory(it.id).deleteRecursively()) { "Could not remove unfinished scan." } }
@@ -537,6 +568,21 @@ class DocumentRepository @Inject constructor(
             val existing = dao.pages(documentId)
             require(ids.size == existing.size && ids.toSet() == existing.map { it.id }.toSet()) { "Page order is invalid." }
             if (existing.map { it.id } != ids) publishPageOrder(doc, ids)
+        }
+    }
+
+    suspend fun movePage(documentId: String, pageId: String, destination: Int) = mutation.withLock {
+        val doc = activeDocument(documentId)
+        database.withTransaction {
+            val order = dao.pages(documentId).mapTo(mutableListOf()) { it.id }
+            val index = order.indexOf(pageId)
+            require(index >= 0) { "This page is no longer in the document." }
+            require(destination in 1..order.size) { "Choose a position from 1 to ${order.size}." }
+            if (index != destination - 1) {
+                order.removeAt(index)
+                order.add(destination - 1, pageId)
+                publishPageOrder(doc, order)
+            }
         }
     }
 

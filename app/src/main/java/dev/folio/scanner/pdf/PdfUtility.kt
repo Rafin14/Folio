@@ -117,6 +117,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
             save(id,JSONObject().put("kind","edit").put("names",JSONArray(listOf(doc.title)))
                 .put("counts",JSONArray(listOf(count))).put("pages",JSONArray(List(count) { UtilityPage(source=it+1).json() }))
                 .put("order",JSONArray(listOf(0))).put("dirty",false).put("state","editing").put("quality",PdfQuality.ORIGINAL.name)
+                .put("sourcePdfHash", if (doc.pdfRevision > 0) doc.pdfHash else "")
                 .put("folioDocument",documentId).put("folioHash",doc.pdfHash).put("folioModifiedAt",doc.modifiedAt))
             id
         } catch(t:Throwable) { folder(id).deleteRecursively(); throw t }
@@ -223,6 +224,14 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
     suspend fun preview(id:String,page:UtilityPage,edge:Int=1400,includeAnnotations:Boolean=false):Bitmap=withSessionResources(id) { requireActiveSession(id);renderPreview(id,page,edge,includeAnnotations) }
     suspend fun galleryPreview(id:String,page:UtilityPage):Bitmap=withSessionResources(id) {withContext(Dispatchers.IO) {
         requireActiveSession(id)
+        if (page.unchangedSource) {
+            // Device imports have no saved thumbnails. Skip rewriting the PDF and
+            // encoding a PNG for every tile. Keep the existing fallback for odd PDFs.
+            try {
+                return@withContext engine.renderSourcePage(File(folder(id, false), "input-0"), page.source, 480)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Retry via the single-page compatibility renderer. */ }
+        }
         val digest=java.security.MessageDigest.getInstance("SHA-256").digest(page.json().toString().toByteArray()).joinToString("") {"%02x".format(it)}
         val cached=File(folder(id,create=false),"thumb-$digest.png")
         if(cached.isFile) BitmapFactory.decodeFile(cached.path)?.let {return@withContext it}

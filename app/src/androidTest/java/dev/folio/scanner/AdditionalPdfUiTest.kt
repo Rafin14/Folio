@@ -96,6 +96,51 @@ class AdditionalPdfUiTest {
             compose.waitUntil(15000) {!File(inst.targetContext.filesDir,"pdf-utility/$id").exists()}
         } finally {runBlocking {utility.discard(id)};source.delete()}
     }
+    @Test fun managedPdfFirstViewportAndReturn() {
+        val source = File(inst.targetContext.cacheDir, "gallery-${UUID.randomUUID()}.pdf")
+        PdfDocument(PdfWriter(source)).use { pdf ->
+            val font = com.itextpdf.kernel.font.PdfFontFactory.createFont()
+            repeat(8) { index ->
+                val canvas = com.itextpdf.kernel.pdf.canvas.PdfCanvas(pdf.addNewPage(PageSize.A4))
+                canvas.beginText().setFontAndSize(font, 26f).moveText(42.0, 770.0)
+                    .showText("Field notes   /   ${index + 1}").endText()
+                repeat(52) { line ->
+                    canvas.beginText().setFontAndSize(font, 10f).moveText(42.0, 732.0 - line * 13)
+                        .showText("Sample research page ${index + 1}     Observation ${line + 1}     Local preview and navigation check").endText()
+                }
+                canvas.release()
+            }
+        }
+        val title = "Gallery timing ${UUID.randomUUID().toString().take(6)}"
+        val doc = runBlocking { utility.documents.importPdf(source, title, utility.engine) }
+        val before = utility.pending().toSet()
+        try {
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.waitUntil(15000) { compose.onNodeWithText(title).isDisplayed() }
+            repeat(2) { attempt ->
+                val start = android.os.SystemClock.elapsedRealtime()
+                compose.onNodeWithText(title).performClick()
+                compose.waitUntil(15000) {
+                    (1..2).all { page ->
+                        compose.onNode(hasContentDescription("Open PDF page $page") and
+                            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription,
+                                "Preview loaded")).isDisplayed()
+                    }
+                }
+                android.util.Log.i("FolioTiming", "Visible PDF attempt $attempt: ${android.os.SystemClock.elapsedRealtime() - start} ms")
+                compose.onNodeWithContentDescription("PDF page gallery").performScrollToIndex(7)
+                compose.waitUntil(15000) { compose.onNodeWithContentDescription("PDF page 8 thumbnail").isDisplayed() }
+                compose.onNodeWithContentDescription("Back").performClick()
+                compose.waitUntil(15000) { compose.onNodeWithText(title).isDisplayed() }
+                compose.onNodeWithContentDescription("PDF page gallery").assertDoesNotExist()
+            }
+            assertEquals(before, utility.pending().toSet())
+        } finally {
+            runBlocking { utility.documents.purgeForTest(doc) }
+            source.delete()
+        }
+    }
+
     @Test fun homeManagedPdfUsesGalleryAndPdfEditorWithExistingSaveOptions() {
         val source=File(inst.targetContext.cacheDir,"home-gallery-${UUID.randomUUID()}.pdf")
         PdfDocument(PdfWriter(source)).use {it.addNewPage();it.addNewPage()}

@@ -60,6 +60,7 @@ class FullPageOcrTest {
             assertTrue(full.regions.size>=3);assertTrue(full.regions.all {it.label=="text" && !it.native})
             assertTrue(full.diagnostics.contains("Layout detection bypassed"));assertFalse(full.diagnostics.contains("PP-DocLayoutV3"))
             assertTrue(full.diagnostics.contains("CPUExecutionProvider"))
+            assertTrue(full.diagnostics, Regex("threads=[1-6];").containsMatchIn(full.diagnostics))
             repeat(2) {assertArrayEquals(layout[it],File(folder,"analysis-$it.json").readBytes())}
             await(utility.analyze(id,true,OcrMode.FULL_PAGE,rerun=true,replaceOcr=true))
             val checkpoints=List(2) {File(folder,"full-ocr-$it.json").readBytes()}

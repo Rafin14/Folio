@@ -37,6 +37,36 @@ class FoundationTest {
         compose.onNodeWithText(title).assertIsDisplayed()
         } finally { runBlocking { repo.dao.allDocuments().firstOrNull { it.title==title }?.let { repo.purgeForTest(it.id) } } }
     }
+    @Test fun creatingFromSearchPreservesTheQueryUntilItIsClosed() {
+        val title = "Creation search " + UUID.randomUUID().toString().take(8)
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = dagger.hilt.android.EntryPointAccessors.fromApplication(
+            context, dev.folio.scanner.pdf.PdfWorkerDependencies::class.java
+        ).pdfs().documents
+        val search = compose.onNode(hasSetTextAction())
+        try {
+            search.performClick().performTextInput("unmatched query")
+            search.performImeAction()
+            compose.onNodeWithContentDescription("New document").performClick()
+            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("unmatched query").assertIsDisplayed()
+
+            compose.onNodeWithContentDescription("New document").performClick()
+            compose.onNode(hasSetTextAction() and hasText("Document name")).performTextInput(title)
+            compose.onNodeWithText("Save").performClick()
+            compose.waitUntil(10000) {
+                compose.onNodeWithText("Your document is saved. It has no pages yet.").isDisplayed()
+            }
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.waitUntil(10000) { compose.onNodeWithText("unmatched query").isDisplayed() }
+            compose.onNodeWithContentDescription("Close search").performClick()
+            compose.waitUntil(10000) { compose.onNodeWithText(title).isDisplayed() }
+            compose.onNodeWithText("unmatched query").assertDoesNotExist()
+        } finally {
+            runBlocking { repo.dao.allDocuments().firstOrNull { it.title == title }?.let { repo.purgeForTest(it.id) } }
+        }
+    }
+
     @Test fun repositoryOrderingDuplicationAndSafeDelete() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()

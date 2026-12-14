@@ -89,13 +89,13 @@ internal fun rememberDockBackdrop(visible: Boolean, sampleScale: Float = 1f,
 }
 
 @Composable
-internal fun Modifier.dockContentPadding(padding: PaddingValues, dockVisible: Boolean): Modifier {
+internal fun Modifier.dockContentPadding(padding: PaddingValues, dockVisible: Boolean, underHeader: Boolean = false): Modifier {
     if (!dockVisible) return padding(padding)
     val direction = LocalLayoutDirection.current
     return padding(
         start = padding.calculateStartPadding(direction),
         end = padding.calculateEndPadding(direction),
-        top = padding.calculateTopPadding()
+        top = if (underHeader) 0.dp else padding.calculateTopPadding()
     )
 }
 
@@ -110,6 +110,9 @@ internal fun FolioGlassSurface(
     tintOpacity: Float = if (refract) .42f else .45f,
     showRim: Boolean = true,
     sampleScale: Float = backdrop?.sampleScale ?: 1f,
+    blurRadius: androidx.compose.ui.unit.Dp = if (refract) 6.dp else 12.dp,
+    minimumTint: Float = .32f,
+    sampleModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -123,9 +126,14 @@ internal fun FolioGlassSurface(
         })) {
         if (backdrop != null) {
             var position by remember { mutableStateOf(Offset.Unspecified) }
-            val radius = with(LocalDensity.current) { (if (refract) 6.dp.toPx() else 12.dp.toPx()) * glass.multiplier * sampleScale }
+            val radius = with(LocalDensity.current) { blurRadius.toPx() * glass.multiplier * sampleScale }
             val blurEffect = remember(radius) { BlurEffect(radius, radius, TileMode.Clamp) }
-            Box(Modifier.matchParentSize()
+            val refraction = if (refract && Build.VERSION.SDK_INT >= 33) {
+                val edge = with(LocalDensity.current) { 17.dp.toPx() * sampleScale }
+                val bend = with(LocalDensity.current) { 8.dp.toPx() * sampleScale }
+                remember(radius, edge, bend) { DockRefraction(radius, edge, bend) }
+            } else null
+            Box(Modifier.matchParentSize().then(sampleModifier)
                 .onPlaced { position = it.positionInRoot() }
                 .then(if (sampleScale == 1f) Modifier else Modifier.layout { measurable, constraints ->
                     val width = constraints.maxWidth
@@ -145,8 +153,8 @@ internal fun FolioGlassSurface(
                 .graphicsLayer {
                     alpha = backdrop.sampleWeight()
                     renderEffect = if (alpha == 0f) null
-                    else if (refract && Build.VERSION.SDK_INT >= 33 && size.width > 0f && size.height > 0f) {
-                        dockRefraction(size.width, size.height, radius, 17.dp.toPx() * sampleScale, 8.dp.toPx() * sampleScale)
+                    else if (Build.VERSION.SDK_INT >= 33 && refraction != null && size.width > 0f && size.height > 0f) {
+                        refraction.effect(size)
                     } else blurEffect
                 }
                 .drawBehind {
@@ -161,9 +169,9 @@ internal fun FolioGlassSurface(
         val top = when {
             camera -> Color.White.copy(alpha = .08f)
             backdrop == null -> Color.Transparent
-            else -> tone.copy(alpha = glass.opacity(tintOpacity))
+            else -> tone.copy(alpha = glass.opacity(tintOpacity, minimumTint))
         }
-        val bottom = if (camera || backdrop == null) Color.Transparent else tone.copy(alpha = glass.opacity(tintOpacity + .12f))
+        val bottom = if (camera || backdrop == null) Color.Transparent else tone.copy(alpha = glass.opacity(tintOpacity + .12f, minimumTint))
         Box(Modifier.matchParentSize()
             .background(Brush.verticalGradient(listOf(top, bottom)))
             .then(if (showRim) Modifier.border(1.dp, folioGlassRim(), shape) else Modifier))
@@ -183,28 +191,46 @@ internal fun folioGlassRim(): Brush {
 }
 
 @RequiresApi(33)
-private fun dockRefraction(width: Float, height: Float, blur: Float, edge: Float, bend: Float): androidx.compose.ui.graphics.RenderEffect {
-    val shader = RuntimeShader("""
-        uniform shader backdrop;
-        uniform float2 bounds;
-        uniform float edge;
-        uniform float bend;
-        half4 main(float2 p) {
-            float radius = min(bounds.x, bounds.y) * 0.5;
-            float2 normal = p - clamp(p, float2(radius), bounds - radius);
-            float distance = length(normal);
-            float depth = clamp((radius - distance) / edge, 0.0, 1.0);
-            float2 shift = normal / max(distance, 1.0) * sin(depth * 3.14159) * bend;
-            return backdrop.eval(p - shift);
+private class DockRefraction(private val blur: Float, private val edge: Float, private val bend: Float) {
+    private val shader by lazy(LazyThreadSafetyMode.NONE) {
+        android.os.Trace.beginSection("Folio compile glass shader")
+        try {
+            RuntimeShader("""
+                uniform shader backdrop;
+                uniform float2 bounds;
+                uniform float edge;
+                uniform float bend;
+                half4 main(float2 p) {
+                    float radius = min(bounds.x, bounds.y) * 0.5;
+                    float2 normal = p - clamp(p, float2(radius), bounds - radius);
+                    float distance = length(normal);
+                    float depth = clamp((radius - distance) / edge, 0.0, 1.0);
+                    float2 shift = normal / max(distance, 1.0) * sin(depth * 3.14159) * bend;
+                    return backdrop.eval(p - shift);
+                }
+            """.trimIndent())
+        } finally {
+            android.os.Trace.endSection()
         }
-    """.trimIndent())
-    shader.setFloatUniform("bounds", width, height)
-    shader.setFloatUniform("edge", edge)
-    shader.setFloatUniform("bend", bend)
-    return RenderEffect.createChainEffect(
-        RenderEffect.createRuntimeShaderEffect(shader, "backdrop"),
+    }
+    private val gaussian by lazy(LazyThreadSafetyMode.NONE) {
         RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
-    ).asComposeRenderEffect()
+    }
+    private var bounds = androidx.compose.ui.geometry.Size.Unspecified
+    private var current: androidx.compose.ui.graphics.RenderEffect? = null
+
+    fun effect(size: androidx.compose.ui.geometry.Size): androidx.compose.ui.graphics.RenderEffect {
+        current?.takeIf { bounds == size }?.let { return it }
+        shader.setFloatUniform("bounds", size.width, size.height)
+        shader.setFloatUniform("edge", edge)
+        shader.setFloatUniform("bend", bend)
+        return RenderEffect.createChainEffect(
+            RenderEffect.createRuntimeShaderEffect(shader, "backdrop"), gaussian
+        ).asComposeRenderEffect().also {
+            bounds = size
+            current = it
+        }
+    }
 }
 
 @Composable

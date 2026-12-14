@@ -140,6 +140,7 @@ internal fun PdfReplacementEditor(file:File,model:LibraryViewModel,cancel:()->Un
                 FolioRulerDial(label, value.toFloat(), range, neutral.toFloat(),
                     change = { edits.preview(edits.settings.update(it.toDouble())) }, finished = edits::commit, enabled = !busy)
             }
+            if (settings.usesThreshold) CleanupControls(edits, enabled = !busy)
             dial("Brightness", settings.brightness, defaults.brightness, -80f..80f) { copy(brightness = it) }
             dial("Contrast", settings.contrast, defaults.contrast, .5f..2f) { copy(contrast = it) }
             dial("Saturation", settings.saturation, defaults.saturation, 0f..2f) { copy(saturation = it) }

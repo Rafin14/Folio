@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EnhancementTest {
+    @Test fun cleanupPreservesLegacyScansAndRoundTripsNewSettings() {
+        assertEquals(0, Enhancement.parse("Black & White|0|1|1|0|12|0").cleanup)
+        assertEquals(0, Enhancement.parse("Document").cleanup)
+        assertEquals(50, Enhancement.parse("Original").togglePreset("Black & White").cleanup)
+        for (level in listOf(0, 25, 50, 85, 100)) {
+            val settings = Enhancement("Black & White", cleanup = level)
+            assertEquals(settings, Enhancement.parse(settings.encode()))
+        }
+        assertThrows(IllegalArgumentException::class.java) { Enhancement(cleanup = 101) }
+    }
+
     @Test fun roundTripAndParameterBoundaries() {
         val settings = Enhancement("Document", -80.0, 2.0, 0.0, 2.0, 30.0)
         assertEquals(settings, Enhancement.decode(settings.encode()))

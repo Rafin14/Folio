@@ -37,6 +37,8 @@ class PdfAnalysisService:Service() {
             val folder=File(requireNotNull(data.getString("folder"))).canonicalFile
             require(folder.toPath().startsWith(File(filesDir,"pdf-utility").canonicalFile.toPath()) && folder.isDirectory)
             val index=data.getInt("page");val cpu=data.getBoolean("cpu");val nextPolicy=if(cpu) "CPU" else "AUTO"
+            // All OCR crops on a page share one budget. Layout sessions are independent.
+            val threads = data.getInt("threads", 2)
             if(policy!=nextPolicy) {layout?.close();ocr?.close();layout=null;ocr=null;policy=nextPolicy}
             PdfiumDocument(File(folder,"input-0")).use { pdf ->
                 require(index in 0 until pdf.count);check();report(reply,3,"Reading page ${index+1}")
@@ -49,8 +51,8 @@ class PdfAnalysisService:Service() {
                     var regions:MutableList<AnalysisRegion>
                     if(mode==OcrMode.FULL_PAGE) {
                         check();report(reply,3,"Full Page OCR on page ${index+1}")
-                        val reader=ocr ?: OcrEngine(this).apply {forceCpuForBenchmark=cpu;isolatedHardwareProbe=!cpu}.also {ocr=it}
-                        val read=reader.recognize(bitmap,::check)
+                        val reader=ocr ?: OcrEngine(this).apply {forceCpu=cpu;isolatedHardwareProbe=!cpu}.also {ocr=it}
+                        val read=reader.recognize(bitmap,::check,threads)
                         regions=read.regions.mapIndexed {n,line ->
                             val xs=line.points.filterIndexed {i,_->i%2==0}.map {it.toFloat()*bitmap.width}
                             val ys=line.points.filterIndexed {i,_->i%2==1}.map {it.toFloat()*bitmap.height}
@@ -58,7 +60,7 @@ class PdfAnalysisService:Service() {
                             lines.put(org.json.JSONObject().put("text",line.text).put("box",box.json()))
                             AnalysisRegion(n,"text",box,n,line.text)
                         }.toMutableList()
-                        diagnostics.append("Full Page OCR · $OCR_MODEL · ${read.totalMs} ms\nprovider=${read.provider}; CPU fallback=${read.cpuFallback}; ${read.fallbackReason}\nLayout detection bypassed\n")
+                        diagnostics.append("Full Page OCR · $OCR_MODEL · ${read.totalMs} ms\nprovider=${read.provider}; threads=${read.threads}; CPU fallback=${read.cpuFallback}; ${read.fallbackReason}\nLayout detection bypassed\n")
                     } else {
                     check();report(reply,3,"Finding document layout on page ${index+1}")
                     val detector=layout ?: PPDocLayoutV3Detector(this,nextPolicy,cpu) {check();report(reply,3,it)}.also {layout=it}
@@ -73,13 +75,13 @@ class PdfAnalysisService:Service() {
                             val x=floor(b.left).toInt();val y=floor(b.top).toInt();val w=(ceil(b.right).toInt()-x).coerceAtLeast(1);val h=(ceil(b.bottom).toInt()-y).coerceAtLeast(1)
                             val crop=Bitmap.createBitmap(bitmap,x,y,w.coerceAtMost(bitmap.width-x),h.coerceAtMost(bitmap.height-y))
                             try {
-                                val reader=ocr ?: OcrEngine(this).apply {forceCpuForBenchmark=cpu;isolatedHardwareProbe=!cpu}.also {ocr=it}
-                                val read=reader.recognize(crop,::check)
+                                val reader=ocr ?: OcrEngine(this).apply {forceCpu=cpu;isolatedHardwareProbe=!cpu}.also {ocr=it}
+                                val read=reader.recognize(crop,::check,threads)
                                 value=value.copy(text=read.regions.joinToString("\n") {it.text})
                                 read.regions.forEach {line ->val xs=line.points.filterIndexed {i,_->i%2==0}.map {x+it.toFloat()*crop.width};val ys=line.points.filterIndexed {i,_->i%2==1}.map {y+it.toFloat()*crop.height}
                                     lines.put(org.json.JSONObject().put("text",line.text).put("box",Box(xs.min(),ys.min(),xs.max(),ys.max()).json()))
                                 }
-                                diagnostics.append("${region.label}: ${read.totalMs} ms; provider=${read.provider}; CPU fallback=${read.cpuFallback}; ${read.fallbackReason}\n")
+                                diagnostics.append("${region.label}: ${read.totalMs} ms; provider=${read.provider}; threads=${read.threads}; CPU fallback=${read.cpuFallback}; ${read.fallbackReason}\n")
                             } finally {if(crop!==bitmap) crop.recycle()}
                         };value
                     }.toMutableList()
@@ -88,12 +90,12 @@ class PdfAnalysisService:Service() {
                     if(remainder.count(Char::isLetterOrDigit)>1) regions+=AnalysisRegion(-1,"text",Box(0f,0f,bitmap.width.toFloat(),bitmap.height.toFloat()),(regions.maxOfOrNull {it.order} ?: 0)+1,remainder,native=true)
                     if(regions.none {it.text.isNotBlank()} && found.regions.none {it.label in TEXT_LABELS}) {
                         // Honest fallback when layout found no text regions: run the existing OCR on this page.
-                        val reader=ocr ?: OcrEngine(this).apply {forceCpuForBenchmark=cpu;isolatedHardwareProbe=!cpu}.also {ocr=it}
-                        val read=reader.recognize(bitmap,::check)
+                        val reader=ocr ?: OcrEngine(this).apply {forceCpu=cpu;isolatedHardwareProbe=!cpu}.also {ocr=it}
+                        val read=reader.recognize(bitmap,::check,threads)
                         read.regions.forEachIndexed { n,r ->val xs=r.points.filterIndexed {i,_->i%2==0}.map {it.toFloat()*bitmap.width};val ys=r.points.filterIndexed {i,_->i%2==1}.map {it.toFloat()*bitmap.height}
                             regions+=AnalysisRegion(10000+n,"text",Box(xs.min(),ys.min(),xs.max(),ys.max()),10000+n,r.text)
                         }
-                        diagnostics.append("Page OCR fallback: ${read.provider}; ${read.totalMs} ms\n")
+                        diagnostics.append("Page OCR fallback: ${read.provider}; threads=${read.threads}; ${read.totalMs} ms\n")
                     }
                     }
                     val image=File(folder,"analysis-$index.jpg")

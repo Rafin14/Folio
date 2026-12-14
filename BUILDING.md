@@ -41,7 +41,13 @@ chmod +x gradlew
 
 APKs are written to `app/build/outputs/apk/debug/`. Choose the APK matching the device architecture: `arm64-v8a`, `armeabi-v7a`, `x86`, or `x86_64`.
 
-To build a universal APK for ARM 32-bit and 64-bit phones on Windows:
+For a universal APK with all four architectures, use the distribution option on Windows. This disables debugging and uses your local debug signing key. A local build will have a different signing identity from the published APK.
+
+```powershell
+.\gradlew.bat :app:assembleDebug '-Pfolio.localDelivery=true'
+```
+
+For a smaller ARM-only APK on Windows, run the following command.
 
 ```powershell
 .\gradlew.bat :app:assembleDebug '-Pfolio.releaseArmOnly=true'

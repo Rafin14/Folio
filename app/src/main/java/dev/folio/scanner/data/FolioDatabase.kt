@@ -30,6 +30,8 @@ interface DocumentDao {
     suspend fun pendingDeletes(): List<Document>
     @Query("SELECT * FROM pages WHERE documentId = :id AND trashedAt IS NULL ORDER BY position")
     fun observePages(id: String): Flow<List<Page>>
+    @Query("SELECT * FROM pages WHERE documentId = :id AND trashedAt IS NULL ORDER BY position LIMIT 1")
+    fun observeCover(id: String): Flow<Page?>
     @Query("SELECT * FROM pages WHERE documentId = :id AND trashedAt IS NULL ORDER BY position")
     suspend fun pages(id: String): List<Page>
     @Query("SELECT * FROM pages WHERE documentId=:id ORDER BY position") suspend fun storedPages(id:String):List<Page>

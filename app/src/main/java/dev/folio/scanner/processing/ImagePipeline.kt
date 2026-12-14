@@ -99,6 +99,8 @@ class ImagePipeline internal constructor(private val automatic: DocumentCornerDe
             Utils.bitmapToMat(bitmap, source)
             transform = Imgproc.getPerspectiveTransform(from, to)
             Imgproc.warpPerspective(source, output, transform, Size(width.toDouble(), height.toDouble()), Imgproc.INTER_CUBIC)
+            // The warp has finished reading the full RGBA source. Free it before allocating the result.
+            source.release()
             return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(output, it) }
         } finally { source.release(); output.release(); from.release(); to.release(); transform?.release() }
     }
@@ -116,14 +118,46 @@ class ImagePipeline internal constructor(private val automatic: DocumentCornerDe
             return result
         } catch(failure:Throwable) { result.recycle(); throw failure }
     }
+    private fun binarize(gray: Mat, settings: Enhancement) {
+        val strength = settings.cleanup / 100.0
+        val shortEdge = minOf(gray.cols(), gray.rows())
+        // Estimate the local paper tone over a similar physical area at preview and scan resolutions.
+        val window = if (strength == 0.0) 31 else (shortEdge / 50).coerceIn(21, 51) or 1
+        if (strength > 0.0) {
+            val scale = (shortEdge / 1600.0).coerceIn(.8, 1.3)
+            val sigma = (.28 + .92 * strength) * scale
+            val kernel = if (sigma < .85) 3.0 else 5.0
+            Imgproc.GaussianBlur(gray, gray, Size(kernel, kernel), sigma)
+        }
+        Imgproc.adaptiveThreshold(gray, gray, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
+            Imgproc.THRESH_BINARY, window, settings.threshold + 6.0 * strength * strength)
+        if (settings.cleanup < 40 || shortEdge < 900) return
+
+        // Count ink in a 3x3 neighborhood without allocating a full-page component label map.
+        // Only whiten isolated dots (or pairs on strong, high-resolution scans). Never thicken ink.
+        val mask = Mat()
+        try {
+            Imgproc.blur(gray, mask, Size(3.0, 3.0))
+            val cutoff = if (settings.cleanup >= 80 && shortEdge >= 1800) 185.0 else 212.0
+            Imgproc.threshold(mask, mask, cutoff, 255.0, Imgproc.THRESH_BINARY)
+            Core.bitwise_or(gray, mask, gray)
+        } finally { mask.release() }
+    }
+
     fun enhance(bitmap: Bitmap, settings: Enhancement, rotation: Int): Bitmap {
         ready()
         require(rotation in listOf(0, 90, 180, 270))
         val image = Mat(); val gray = Mat(); val background = Mat(); val blurred = Mat()
         try {
             Utils.bitmapToMat(bitmap, image)
-            Imgproc.cvtColor(image, image, Imgproc.COLOR_RGBA2RGB)
             val shadow = maxOf(settings.shadow, if (settings.removesShadow) 1.0 else 0.0)
+            // Keep monochrome scans single-channel through thresholding, adjustments and rotation.
+            // Shadow normalization still requires RGB before conversion.
+            val monochrome = settings.usesGrayscale
+            if (monochrome && shadow == 0.0) {
+                Imgproc.cvtColor(image, gray, Imgproc.COLOR_RGBA2GRAY)
+                image.release()
+            } else Imgproc.cvtColor(image, image, Imgproc.COLOR_RGBA2RGB)
             if (shadow > 0.0) {
                 // ponytail: low-frequency normalization reduces shadows; curved book pages need a separate dewarping model.
                 val size = Size(maxOf(2, image.cols() / 32).toDouble(), maxOf(2, image.rows() / 32).toDouble())
@@ -136,27 +170,36 @@ class ImagePipeline internal constructor(private val automatic: DocumentCornerDe
                 Core.divide(image, background, blurred, 245.0)
                 Core.addWeighted(image, 1.0 - shadow, blurred, shadow, 0.0, image)
             }
-            if (settings.usesGrayscale) {
-                Imgproc.cvtColor(image, gray, Imgproc.COLOR_RGB2GRAY)
-                if (settings.usesThreshold) {
-                    Imgproc.adaptiveThreshold(gray, gray, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY, 31, settings.threshold)
+            background.release()
+            blurred.release()
+            if (monochrome) {
+                if (shadow > 0.0) {
+                    Imgproc.cvtColor(image, gray, Imgproc.COLOR_RGB2GRAY)
+                    image.release()
                 }
-                Imgproc.cvtColor(gray, image, Imgproc.COLOR_GRAY2RGB)
+                if (settings.usesThreshold) {
+                    binarize(gray, settings)
+                }
             } else if (settings.saturation != 1.0 || settings.boostsColor) {
                 Imgproc.cvtColor(image, gray, Imgproc.COLOR_RGB2GRAY)
                 Imgproc.cvtColor(gray, gray, Imgproc.COLOR_GRAY2RGB)
                 val saturation = settings.saturation * if (settings.boostsColor) 1.15 else 1.0
                 Core.addWeighted(image, saturation, gray, 1.0 - saturation, 0.0, image)
             }
-            image.convertTo(image, -1, settings.contrast, settings.brightnessOffset)
+            val result = if (monochrome) gray else image
+            result.convertTo(result, -1, settings.contrast, settings.brightnessOffset)
             val sharpness = settings.effectiveSharpness
             if (sharpness > 0) {
-                Imgproc.GaussianBlur(image, blurred, Size(0.0, 0.0), 1.2)
-                Core.addWeighted(image, 1 + sharpness, blurred, -sharpness, 0.0, image)
+                Imgproc.GaussianBlur(result, blurred, Size(0.0, 0.0), 1.2)
+                Core.addWeighted(result, 1 + sharpness, blurred, -sharpness, 0.0, result)
+                blurred.release()
             }
-            when (rotation) { 90 -> Core.rotate(image, image, Core.ROTATE_90_CLOCKWISE); 180 -> Core.rotate(image, image, Core.ROTATE_180); 270 -> Core.rotate(image, image, Core.ROTATE_90_COUNTERCLOCKWISE) }
-            Imgproc.cvtColor(image, image, Imgproc.COLOR_RGB2RGBA)
-            return Bitmap.createBitmap(image.cols(), image.rows(), Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(image, it) }
+            when (rotation) {
+                90 -> Core.rotate(result, result, Core.ROTATE_90_CLOCKWISE)
+                180 -> Core.rotate(result, result, Core.ROTATE_180)
+                270 -> Core.rotate(result, result, Core.ROTATE_90_COUNTERCLOCKWISE)
+            }
+            return Bitmap.createBitmap(result.cols(), result.rows(), Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(result, it) }
         } finally { image.release(); gray.release(); background.release(); blurred.release() }
     }
 }

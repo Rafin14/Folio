@@ -7,7 +7,9 @@ import dev.folio.scanner.data.*
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -27,6 +29,28 @@ class LibraryViewModel @Inject constructor(val repository: DocumentRepository, v
         .catch { error.value = "Could not load your library. Close and reopen Folio to retry."; emit(LibraryState(loading = false)) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryState())
     init { run { repository.recoverDeletes(); repository.recoverCaptures(); repository.cleanShareCache(); pdfs.recoverPrepared(); pdfs.cleanTemporaryResults(); utility.recover() } }
+    // Only share the first few library covers. Rows beyond the launch viewport
+    // keep their normal lazy Room subscription. No additional bitmap cache.
+    private val launchCovers = mutableMapOf<String, SharedFlow<Page?>>()
+
+    suspend fun prepareLibrary() = kotlinx.coroutines.coroutineScope {
+        val documents = state.first { !it.loading }.documents
+        val first = documents.asSequence().filter { it.favorite }.take(4).toList()
+        val visible = first + documents.asSequence().filterNot { it.favorite }.take(4 - first.size)
+        for (doc in visible) {
+            if (doc.pageCount == 0) continue
+            val cover = launchCovers.getOrPut(doc.id) {
+                repository.dao.observeCover(doc.id).distinctUntilChanged()
+                    .shareIn(viewModelScope + Dispatchers.IO, SharingStarted.WhileSubscribed(3000, 0), replay = 1)
+            }
+            launch(Dispatchers.IO) { cover.first()?.let { ThumbnailCache.load(it, repository) } }
+        }
+    }
+
+    fun cover(id: String): Flow<Page?> = launchCovers[id] ?: repository.dao.observeCover(id).distinctUntilChanged()
+
+    fun preparedCover(id: String): Page? = launchCovers[id]?.replayCache?.firstOrNull()
+
     fun preparePdf(action: suspend () -> Unit) {
         pdfPreparation = run { preparingPdf.value = true; try { action() } finally { preparingPdf.value = false } }
     }

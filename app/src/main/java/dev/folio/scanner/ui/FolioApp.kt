@@ -11,8 +11,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,10 +32,16 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.zIndex
+import androidx.navigation.compose.LocalOwnersProvider
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -48,7 +52,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -88,12 +94,21 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
-private const val TabMotionDuration = 280
+private const val TabMotionDuration = FolioMotion.TabDuration
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.betweenTabs() =
     setOf(initialState.destination.route, targetState.destination.route) == setOf("library", "pdf-workspace")
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.betweenLibraryAndDocument(): Boolean {
+    val from = initialState.destination.route.orEmpty()
+    val to = targetState.destination.route.orEmpty()
+    fun gallery(route: String) = route.startsWith("document/") ||
+        route.startsWith("managed-pdf/") || route.startsWith("pdf-import/")
+    return (from == "library" && gallery(to)) || (to == "library" && gallery(from))
+}
 
 @Composable
 private fun AnimatedVisibilityScope.tabMotion(direction: Int, sliding: Boolean): Modifier {
@@ -102,6 +117,38 @@ private fun AnimatedVisibilityScope.tabMotion(direction: Int, sliding: Boolean):
         label = "Tab slide"
     ) { state -> if (state == EnterExitState.Visible) 0f else direction * .24f }
     return Modifier.graphicsLayer { translationX = if (sliding) size.width * offset.value else 0f }
+}
+
+/** Keep the library in place until the destination has a first frame to reveal.
+ * PDFs get a small preparation budget. Slow storage falls through to the loading UI. */
+@Composable
+private fun GalleryEntrance(
+    entry: NavBackStackEntry,
+    nav: androidx.navigation.NavController,
+    entering: Boolean,
+    waitForPdf: Boolean = false,
+    finished: () -> Unit,
+    content: @Composable (ready: () -> Unit) -> Unit
+) {
+    val amount = remember(entry) { androidx.compose.animation.core.Animatable(if (entering) 0f else 1f) }
+    val ready = remember(entry) { kotlinx.coroutines.CompletableDeferred<Unit>() }
+    LaunchedEffect(entry) {
+        try {
+            if (amount.value < 1f) {
+                if (waitForPdf && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    kotlinx.coroutines.withTimeoutOrNull(180L) { ready.await() }
+                }
+                amount.animateTo(1f, FolioMotion.galleryReveal()) {
+                    if (nav.currentBackStackEntry != entry) this@LaunchedEffect.coroutineContext[Job]?.cancel()
+                }
+            }
+        } finally { finished() }
+    }
+    Box(Modifier.fillMaxSize().graphicsLayer {
+        alpha = amount.value
+        scaleX = .984f + .016f * amount.value
+        scaleY = scaleX
+    }) { content { ready.complete(Unit) } }
 }
 
 @Composable
@@ -117,19 +164,35 @@ fun FolioApp(model: LibraryViewModel) {
     val busy by model.busy.collectAsStateWithLifecycle()
     val preparingPdf by model.preparingPdf.collectAsStateWithLifecycle()
     val nav = rememberNavController()
+    val forward = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val snack = remember { SnackbarHostState() }
     var creating by rememberSaveable { mutableStateOf(false) }
+    var createdId by rememberSaveable { mutableStateOf<String?>(null) }
+    var creationBackdrop by remember { mutableStateOf<LibraryState?>(null) }
     var newDocumentFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    fun NavBackStackEntry.openFromHere(route: String) {
+        if (nav.currentBackStackEntry == this) nav.navigate(route) { launchSingleTop = true }
+    }
+    fun NavBackStackEntry.backFromHere() {
+        if (nav.currentBackStackEntry == this) nav.popBackStack()
+    }
     fun beginDocument(folder: String?) {
         newDocumentFolder = folder
         creating = true
     }
+    val gridWindow = previewWindow(true, 156, 16, 132)
+    val listWindow = previewWindow(false, 156, 16, 132)
+    fun galleryWindow() = if (preferences.getBoolean("documentGalleryGrid", true)) gridWindow else listWindow
+    val pdfGridWindow = previewWindow(true, 150, 12, 148)
+    val pdfListWindow = previewWindow(false, 150, 12, 148)
+    fun pdfWindow() = if (preferences.getBoolean("pdfGalleryGrid", true)) pdfGridWindow else pdfListWindow
+    var openingGallery by remember { mutableStateOf<NavBackStackEntry?>(null) }
     fun openDocument(id:String,match:String="") {
-        if(state.documents.find {it.id==id}?.importedPdf==true) model.run {
-            val session=model.utility.openManaged(id)
-            val index=if(match.isEmpty()) 0 else model.repository.dao.page(match)?.position ?: 0
-            nav.navigate("pdf-import/$session?page=$index&match=${match.isNotEmpty()}")
-        } else nav.navigate(if(match.isEmpty()) "document/$id" else "document/$id?match=$match")
+        val destination = if (state.documents.any { it.id == id && it.importedPdf }) "managed-pdf/$id" else "document/$id"
+        nav.navigate(if (match.isEmpty()) destination else "$destination?match=$match") { launchSingleTop = true }
+        openingGallery = nav.currentBackStackEntry
+        val window = if (destination.startsWith("managed-pdf/")) pdfWindow() else galleryWindow()
+        openingGallery?.galleryOpening(model, id, match, window)
     }
     LaunchedEffect(error) { error?.let { snack.showSnackbar(it); model.error.value = null } }
     val entry by nav.currentBackStackEntryAsState()
@@ -148,73 +211,182 @@ fun FolioApp(model: LibraryViewModel) {
         // Each destination owns its system insets; nested Scaffolds must not add them twice.
         Scaffold(snackbarHost = { SnackbarHost(snack,Modifier.navigationBarsPadding()) }, contentWindowInsets = WindowInsets(0,0,0,0)) { outer ->
             Box(Modifier.fillMaxSize().padding(outer)) {
-                NavHost(nav, "library", enterTransition={ fadeIn(tween(if (betweenTabs()) TabMotionDuration else 180)) },
-                    exitTransition={ fadeOut(tween(if (betweenTabs()) TabMotionDuration else 130)) },
-                    popEnterTransition={ fadeIn(tween(if (betweenTabs()) TabMotionDuration else 180)) },
-                    popExitTransition={ fadeOut(tween(if (betweenTabs()) TabMotionDuration else 130)) }) {
-                    composable("library") {
-                        LibraryScreen(state, busy, model, open = { openDocument(it) }, settings = { nav.navigate("settings") }, recycle = { nav.navigate("recycle") }, openPage={ doc,page -> openDocument(doc,page) },text={ nav.navigate("text/$it") }, workspace={ nav.navigate("pdf-workspace") { launchSingleTop = true } }, importedPdf={ nav.navigate("pdf-import/$it") },review={ doc,draft -> nav.navigate("document/$doc"); nav.navigate("scan-edit/$draft") }, creating=creating, create=::beginDocument, dockLens=dockLens, motion=tabMotion(1, slidingTabs))
-                    }
-                    composable("recycle") { RecycleBinScreen(model) { nav.popBackStack() } }
+                NavHost(nav, "library",
+                    enterTransition = {
+                        if (betweenLibraryAndDocument() && targetState == openingGallery)
+                            androidx.compose.animation.EnterTransition.None
+                        else FolioMotion.enter(forward, betweenTabs(), betweenLibraryAndDocument())
+                    },
+                    // Keep the backdrop destination opaque until the foreground covers it.
+                    exitTransition = { FolioMotion.exit(-forward, betweenTabs(), betweenLibraryAndDocument(), conceal = false) },
+                    popEnterTransition = { FolioMotion.enter(-forward, betweenTabs(), betweenLibraryAndDocument(), reveal = false) },
+                    popExitTransition = { FolioMotion.exit(forward, betweenTabs(), betweenLibraryAndDocument()) }) {
+                    composable("library") { /* Drawn below the foreground route. */ }
+                    composable("recycle") { entry -> RecycleBinScreen(model) { entry.backFromHere() } }
                     composable("document/{id}?match={match}", arguments=listOf(androidx.navigation.navArgument("match") { defaultValue="" })) { entry ->
                         val id = requireNotNull(entry.arguments?.getString("id"))
                         val doc = state.documents.find { it.id == id }
-                        DocumentEditor(doc, model, { nav.popBackStack() }, scan = { nav.navigate("scanner/$id") }, edit = { nav.navigate("edit/$it") }, replace = { nav.navigate("scanner/$id/$it") }, pdf = { nav.navigate("pdf-workspace") }, resume = { nav.navigate("scan-edit/$it") }, matchPage=entry.arguments?.getString("match").orEmpty(),documentId=id)
+                        val match = entry.arguments?.getString("match").orEmpty()
+                        val opening = remember(entry) { entry.galleryOpening(model, id, match, galleryWindow()) }
+                        GalleryEntrance(entry, nav, openingGallery == entry,
+                            finished = { if (openingGallery == entry) openingGallery = null }) {
+                            DocumentEditor(doc, model, { entry.backFromHere() }, scan = { entry.openFromHere("scanner/$id") }, edit = { entry.openFromHere("edit/$it") }, replace = { entry.openFromHere("scanner/$id/$it") }, pdf = { entry.openFromHere("pdf-workspace") }, resume = { entry.openFromHere("scan-edit/$it") }, matchPage=match, documentId=id, pageStream=opening.pages)
+                        }
+                    }
+                    composable("managed-pdf/{id}?match={match}", arguments = listOf(
+                        androidx.navigation.navArgument("match") { defaultValue = "" }
+                    )) { destination ->
+                        val id = requireNotNull(destination.arguments?.getString("id"))
+                        val match = destination.arguments?.getString("match").orEmpty()
+                        val opening = remember(destination) { destination.galleryOpening(model, id, match, pdfWindow()) }
+                        val sources by opening.pages.collectAsStateWithLifecycle()
+                        GalleryEntrance(destination, nav, openingGallery == destination, waitForPdf = true,
+                            finished = { if (openingGallery == destination) openingGallery = null }) { ready ->
+                            ManagedPdfDestination(id, state.documents.firstOrNull { it.id == id }?.title.orEmpty(),
+                                match, model, entry == destination, sources.orEmpty(), ready) {
+                                destination.backFromHere()
+                            }
+                        }
                     }
                     composable("scanner/{id}") { entry ->
                         val id = requireNotNull(entry.arguments?.getString("id"))
-                        ScannerScreen(id, model, { nav.popBackStack() }, { draft -> nav.navigate("scan-edit/$draft") })
+                        ScannerScreen(id, model, { entry.backFromHere() }, { draft -> entry.openFromHere("scan-edit/$draft") })
                     }
                     composable("crop/{page}") { entry ->
-                        CropScreen(requireNotNull(entry.arguments?.getString("page")), model, { nav.popBackStack() }, { nav.popBackStack() })
+                        CropScreen(requireNotNull(entry.arguments?.getString("page")), model, { entry.backFromHere() }, { entry.backFromHere() })
                     }
                     composable("edit/{page}") { entry ->
-                        PageEditor(requireNotNull(entry.arguments?.getString("page")), model, { nav.popBackStack() }, { nav.navigate("crop/$it") })
+                        PageEditor(requireNotNull(entry.arguments?.getString("page")), model, { entry.backFromHere() }, { entry.openFromHere("crop/$it") })
                     }
                     composable("scan-edit/{draft}") { entry ->
                         ScanEditor(requireNotNull(entry.arguments?.getString("draft")), model,
-                            finished = { doc -> nav.popBackStack("document/{id}?match={match}", false) },
-                            retake = { doc, replacement -> nav.popBackStack("document/{id}?match={match}", false); nav.navigate(if (replacement == null) "scanner/$doc" else "scanner/$doc/$replacement") }, exit = { nav.popBackStack() })
+                            finished = { if (nav.currentBackStackEntry == entry) nav.popBackStack("document/{id}?match={match}", false) },
+                            retake = { doc, replacement ->
+                                if (nav.currentBackStackEntry == entry) {
+                                    nav.popBackStack("document/{id}?match={match}", false)
+                                    nav.navigate(if (replacement == null) "scanner/$doc" else "scanner/$doc/$replacement")
+                                }
+                            }, exit = { entry.backFromHere() })
                     }
                     composable("scanner/{id}/{replace}") { entry ->
-                        ScannerScreen(requireNotNull(entry.arguments?.getString("id")), model, { nav.popBackStack() }, { draft -> nav.navigate("scan-edit/$draft") }, entry.arguments?.getString("replace"))
+                        ScannerScreen(requireNotNull(entry.arguments?.getString("id")), model, { entry.backFromHere() },
+                            { draft -> entry.openFromHere("scan-edit/$draft") }, entry.arguments?.getString("replace"))
                     }
-                    composable("settings") {
+                    composable("settings") { entry ->
                         SettingsScreen(theme, { theme = it; preferences.edit { putString("theme", it) } },
-                            { nav.popBackStack() }, { nav.navigate("backup") }, { nav.navigate("ocr-settings") },
+                            { entry.backFromHere() }, { entry.openFromHere("backup") }, { entry.openFromHere("ocr-settings") },
                             setBlur = { blurEnabled = it; preferences.edit { putBoolean("glassBlurEnabled", it) } },
                             setBlurStrength = { blurStrength = it; preferences.edit { putInt("glassBlurStrength", it) } },
                             setTranslucency = { translucency = it; preferences.edit { putInt("glassTranslucency", it) } })
                     }
-                    composable("backup") { BackupHome({ nav.popBackStack() }, { nav.navigate("local-backup") }, { nav.navigate("drive-backup") }) }
-                    composable("local-backup") { LocalBackupScreen(model) { nav.popBackStack() } }
-                    composable("drive-backup") { BackupScreen(model.backups) { nav.popBackStack() } }
-                    composable("text/{id}") { entry -> ExtractedTextScreen(requireNotNull(entry.arguments?.getString("id")),null,model) { nav.popBackStack() } }
-                    composable("ocr-settings") { OcrSettingsScreen(model) { nav.popBackStack() } }
-                    composable("pdf-workspace") {
-                        PdfWorkspace(null, model, { nav.popBackStack() }, { nav.navigate("pdf/$it") },
-                            libraryDock = { nav.popBackStack("library", false) }, dockLens = dockLens,
+                    composable("backup") { entry -> BackupHome({ entry.backFromHere() }, { entry.openFromHere("local-backup") }, { entry.openFromHere("drive-backup") }) }
+                    composable("local-backup") { entry -> LocalBackupScreen(model) { entry.backFromHere() } }
+                    composable("drive-backup") { entry -> BackupScreen(model.backups) { entry.backFromHere() } }
+                    composable("text/{id}") { entry -> ExtractedTextScreen(requireNotNull(entry.arguments?.getString("id")),null,model) { entry.backFromHere() } }
+                    composable("ocr-settings") { entry -> OcrSettingsScreen(model) { entry.backFromHere() } }
+                    composable("pdf-workspace") { entry ->
+                        PdfWorkspace(null, model, { entry.backFromHere() }, { entry.openFromHere("pdf/$it") },
+                            libraryDock = { if (nav.currentBackStackEntry == entry) nav.popBackStack("library", false) }, dockLens = dockLens,
                             motion = tabMotion(-1, slidingTabs))
                     }
                     composable("pdf-import/{session}?page={page}&match={match}",arguments=listOf(
                         androidx.navigation.navArgument("page") {type=androidx.navigation.NavType.IntType;defaultValue=0},
                         androidx.navigation.navArgument("match") {type=androidx.navigation.NavType.BoolType;defaultValue=false}
                     )) { entry ->
-                        PdfWorkspace(null,model,{ nav.popBackStack() },{},initialSession=entry.arguments!!.getString("session").orEmpty(),
+                        PdfWorkspace(null,model,{ entry.backFromHere() },{},initialSession=entry.arguments!!.getString("session").orEmpty(),
                             importIntoFolio=true,initialPage=entry.arguments!!.getInt("page"),
                             initialSearchMatch=entry.arguments!!.getBoolean("match"))
                     }
 
                 }
-                if (creating) NameDialog("New document", "Document name", "", busy, { creating = false }, creation = true,
-                    validate = { documentNameConflict(it, state.documents) }) { name ->
-                    model.run {
-                        val id = model.repository.create(name, newDocumentFolder)
-                        creating = false
-                        openDocument(id)
+                // Keep only the library immediately beneath a gallery. When covered,
+                // leave it unplaced (no drawing, hit testing or accessibility nodes).
+                // Its own entry still controls lifecycle collection and back handling.
+                val libraryState = rememberSaveableStateHolder()
+                val top = entry ?: nav.currentBackStackEntry
+                val libraryActive = top?.destination?.route == "library"
+                val libraryVisible = libraryActive || (openingGallery != null && openingGallery == top) ||
+                    visibleEntries.any { it.destination.route == "library" }
+                val gallery = top?.destination?.route.orEmpty().let {
+                    it.startsWith("document/") || it.startsWith("managed-pdf/") || it.startsWith("pdf-import/")
+                }
+                if (libraryVisible || gallery) {
+                    val library = nav.getBackStackEntry("library")
+                    library.LocalOwnersProvider(libraryState) {
+                        val libraryMotion = Modifier.graphicsLayer {
+                            translationX = if (slidingTabs) size.width * .24f * (1f - dockLens.value) else 0f
+                        }
+                        val layer = Modifier.fillMaxSize().zIndex(-1f)
+                            .then(if (libraryActive) Modifier else Modifier.clearAndSetSemantics {})
+                        Layout(modifier = layer, content = {
+                                LibraryScreen(creationBackdrop ?: state, busy, model,
+                                    open = { if (nav.currentBackStackEntry == library) openDocument(it) },
+                                    settings = { library.openFromHere("settings") }, recycle = { library.openFromHere("recycle") },
+                                    openPage = { doc, page -> if (nav.currentBackStackEntry == library) openDocument(doc, page) },
+                                    text = { library.openFromHere("text/$it") }, workspace = { library.openFromHere("pdf-workspace") },
+                                    importedPdf = { library.openFromHere("pdf-import/$it") },
+                                    review = { doc, draft ->
+                                        if (nav.currentBackStackEntry == library) {
+                                            nav.navigate("document/$doc")
+                                            nav.navigate("scan-edit/$draft")
+                                        }
+                                    },
+                                    creating = creating,
+                                    create = { if (nav.currentBackStackEntry == library) beginDocument(it) },
+                                    dockLens = dockLens, motion = libraryMotion)
+                        }) { children, constraints ->
+                            val content = if (libraryVisible) children.map { it.measure(constraints) } else emptyList()
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                content.forEach { it.place(0, 0) }
+                            }
+                        }
                     }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+                // Keep the old list behind the keyboard and dialog until the new
+                // document has a real title and the gallery has covered the library.
+                LaunchedEffect(creating, openingGallery) {
+                    if (!creating && openingGallery == null) creationBackdrop = null
+                }
+                if (creating) {
+                    val saved = createdId
+                    val ready = saved != null && state.documents.any { it.id == saved }
+                    LaunchedEffect(saved, ready) {
+                        if (saved != null && ready) {
+                            // Prepare and reveal the gallery during the dialog fade and IME dismissal.
+                            if (nav.currentBackStackEntry?.destination?.route == "library") openDocument(saved)
+                        } else if (saved != null) {
+                            // A restored dialog can outlive a deleted document or a failed library refresh.
+                            kotlinx.coroutines.delay(3500)
+                            createdId = null
+                            creating = false
+                            newDocumentFolder = null
+                            model.error.value = "Document saved. Reopen it from the library when available."
+                        }
+                    }
+                    val saving = busy || saved != null
+                    NameDialog("New document", "Document name", "", saving,
+                        dismiss = { if (!saving) creating = false }, creation = true,
+                        validate = { if (saved == null) documentNameConflict(it, state.documents) else null },
+                        onSavedExit = if (saved != null && ready) ({
+                            creating = false
+                            createdId = null
+                            newDocumentFolder = null
+                        }) else null
+                    ) { name ->
+                        if (model.busy.value || !creating || createdId != null) return@NameDialog
+                        creationBackdrop = state
+                        model.run {
+                            try { createdId = model.repository.create(name, newDocumentFolder) }
+                            finally { if (createdId == null) creationBackdrop = null }
+                        }
+                    }
+                }
+                // Quick saves and session cleanup already have immediate button feedback.
+                val showProgress by produceState(false, busy) {
+                    if (busy) kotlinx.coroutines.delay(180)
+                    value = busy
+                }
+                if (busy && showProgress) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
                 if (preparingPdf) FolioDialog(onDismissRequest = model::cancelPdfPreparation, title = { Text("Preparing PDF inputs") }, text = {
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) { Text("Saving safe copies of selected pages before background processing."); LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 }, confirmButton = { TextButton(onClick = model::cancelPdfPreparation) { Text("Cancel PDF preparation") } })
@@ -291,25 +463,34 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     var share by rememberSaveable { mutableStateOf<String?>(null) }
     var print by rememberSaveable { mutableStateOf<String?>(null) }
     val expression=dev.folio.scanner.ocr.searchExpression(query)
+    val automaticOcr by model.ocr.automatic.collectAsStateWithLifecycle()
     val recognizing by remember { model.repository.dao.observePendingOcrCount() }.collectAsStateWithLifecycle(0)
     val hits by remember(expression,query) { if(expression.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList()) else model.repository.dao.searchOcr(expression,query.trim()) }.collectAsStateWithLifecycle(emptyList())
     val dateWindow = filterDay?.let { day ->
         val zone = ZoneId.systemDefault()
         day.atStartOfDay(zone).toInstant().toEpochMilli() until day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     }
-    val eligible = state.documents.filter { doc ->
-        (tab != 1 || doc.favorite) && (folder == null || doc.folderId == folder) &&
-            (dateWindow == null || (if (filterCreated) doc.createdAt else doc.modifiedAt) in dateWindow)
+    val eligible = remember(state.documents, tab, folder, dateWindow, filterCreated) {
+        state.documents.filter { doc ->
+            (tab != 1 || doc.favorite) && (folder == null || doc.folderId == folder) &&
+                (dateWindow == null || (if (filterCreated) doc.createdAt else doc.modifiedAt) in dateWindow)
+        }
     }
-    val eligibleIds = eligible.mapTo(hashSetOf()) { it.id }
-    val visibleHits = if (expression.isBlank()) emptyList() else hits.filter { it.documentId in eligibleIds }
-    val matching = eligible.filter { it.title.contains(query, ignoreCase = true) }
-    val recent = if (tab == 3) matching.sortedByDescending { it.modifiedAt }.sortedByDescending { it.favorite }.take(20) else matching
-    val docs = when (sort) {
-        "Name" -> recent.sortedBy { it.title.lowercase() }
-        "Created" -> recent.sortedByDescending { it.createdAt }
-        else -> recent.sortedByDescending { it.modifiedAt }
-    }.sortedByDescending { it.favorite }
+    val visibleHits = remember(expression, hits, eligible) {
+        if (expression.isBlank()) emptyList() else {
+            val ids = eligible.mapTo(hashSetOf()) { it.id }
+            hits.filter { it.documentId in ids }
+        }
+    }
+    val docs = remember(eligible, tab, query, sort) {
+        val matching = eligible.filter { it.title.contains(query, ignoreCase = true) }
+        val recent = if (tab == 3) matching.sortedByDescending { it.modifiedAt }.sortedByDescending { it.favorite }.take(20) else matching
+        when (sort) {
+            "Name" -> recent.sortedBy { it.title.lowercase() }
+            "Created" -> recent.sortedByDescending { it.createdAt }
+            else -> recent.sortedByDescending { it.modifiedAt }
+        }.sortedByDescending { it.favorite }
+    }
     fun changeLayout(asGrid: Boolean) {
         grid = asGrid
         prefs.edit { putBoolean("libraryGrid", asGrid) }
@@ -318,7 +499,7 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     val gridState = rememberLazyGridState()
     val searchFocus = remember { FocusRequester() }
     var revealSearch by remember { mutableStateOf(false) }
-    var headerProgress by remember { mutableFloatStateOf(0f) }
+    var headerProgress by rememberSaveable { mutableFloatStateOf(0f) }
     var searchHeight by remember { mutableIntStateOf(0) }
     var detailsHeight by remember { mutableIntStateOf(0) }
     val headerScope = rememberCoroutineScope()
@@ -356,14 +537,23 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     val ime = WindowInsets.ime
     val imeStart = WindowInsets.imeAnimationSource
     val imeEnd = WindowInsets.imeAnimationTarget
+    // IME insets reach the activity even when another window owns the editor.
+    // Keep tracking an actual search through its hide animation, then disarm.
+    var searchFocused by remember { mutableStateOf(false) }
+    var searchIme by remember { mutableStateOf(false) }
+    val imeVisible by remember(ime, imeEnd, density) {
+        derivedStateOf { ime.getBottom(density) > 0 || imeEnd.getBottom(density) > 0 }
+    }
+    LaunchedEffect(searchFocused, imeVisible) {
+        if (!searchFocused && !imeVisible) searchIme = false
+    }
     fun keyboardProgress(): Float {
+        if (!searchIme) return 0f
         val current = ime.getBottom(density)
         val full = maxOf(current, imeStart.getBottom(density), imeEnd.getBottom(density))
         return if (full == 0) 0f else current.toFloat() / full
     }
-    val keyboardOpen by remember(ime, imeEnd, density) {
-        derivedStateOf { ime.getBottom(density) > 0 || imeEnd.getBottom(density) > 0 }
-    }
+    val keyboardOpen = searchIme && imeVisible
     val browseSemantics = if (keyboardOpen) Modifier.clearAndSetSemantics {} else Modifier
     val closeSearchFraction = animateFloatAsState(
         if (activeSearch) 1f else 0f, tween(150, easing = FastOutSlowInEasing), label = "Close search action"
@@ -387,7 +577,8 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
             }
         }
     }
-    val compactHeader = headerState == "Compact"
+    val compactHeader by remember { derivedStateOf { headerProgress == 1f } }
+    val compactActions by remember { derivedStateOf { headerProgress >= .55f } }
     val currentScroll by rememberUpdatedState<ScrollableState>(if (grid) gridState else listState)
     val compactOnScroll by rememberUpdatedState(canCompact)
     LaunchedEffect(canCompact) { if (!canCompact) settleHeader(0f) }
@@ -436,10 +627,19 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
         },
         topBar = {
             val shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-            FolioGlassSurface(motion.fillMaxWidth().testTag("library-header").semantics {
+            // Keep the Scaffold and blur texture at their natural size during a drag.
+            // Translate the rounded glass up and counter-translate its content so the
+            // toolbar stays pinned. Only placement and layer properties follow the finger.
+            val glassMotion = Modifier.graphicsLayer {
+                translationY = if (canCompact) -headerProgress * (searchHeight + detailsHeight) else 0f
+            }
+            val pinned = Modifier.graphicsLayer {
+                translationY = if (canCompact) headerProgress * (searchHeight + detailsHeight) else 0f
+            }
+            FolioGlassSurface(motion.then(glassMotion).fillMaxWidth().testTag("library-header").semantics {
                 stateDescription = headerState
-            }, backdrop, shape = shape, raised = false, tintOpacity = .63f, showRim = false, sampleScale = 1f) {
-                Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            }, backdrop, shape = shape, raised = false, tintOpacity = .63f, showRim = false, sampleModifier = pinned) {
+                Column(pinned.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                     if(selection.isNotEmpty()) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
                         IconButton(onClick={ selection=emptyList() }) { Icon(Icons.Outlined.Close,"Cancel document selection") }
                         Text("${selection.size} selected",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
@@ -457,15 +657,25 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                         val toolbarBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .82f))
                         val toolbarFill = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .44f)
                         val toolbarIconColors = IconButtonDefaults.outlinedIconButtonColors(containerColor = toolbarFill)
-                        IconButton(onClick = { revealSearch = true }, enabled = compactHeader,
-                            modifier = Modifier.revealHeaderSize(horizontal = true) { headerProgress }) {
-                            Icon(Icons.Outlined.Search, "Open Library search")
-                        }
-                        OutlinedButton(enabled = !busy, shape = MaterialTheme.shapes.medium, border = toolbarBorder, onClick = ::importDocuments,
-                            colors = ButtonDefaults.outlinedButtonColors(containerColor = toolbarFill,
-                            contentColor = MaterialTheme.colorScheme.onSurface), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                            Icon(Icons.Outlined.FileOpen, if (compactHeader) "Import" else null, Modifier.size(20.dp))
-                            Box(Modifier.revealHeaderSize(horizontal = true) { 1f - headerProgress }.padding(start = 4.dp)) {
+                        // Both modes occupy the same slot. No text measurement on scroll.
+                        Box(contentAlignment = Alignment.CenterEnd) {
+                            Row(Modifier.graphicsLayer { alpha = (headerProgress * 1.8f - .8f).coerceIn(0f, 1f) }
+                                .then(if (compactActions) Modifier else Modifier.clearAndSetSemantics {})) {
+                                IconButton(onClick = { revealSearch = true }, enabled = compactActions) {
+                                    Icon(Icons.Outlined.Search, "Open Library search")
+                                }
+                                OutlinedIconButton(onClick = ::importDocuments, enabled = compactActions && !busy,
+                                    shape = MaterialTheme.shapes.medium, border = toolbarBorder, colors = toolbarIconColors) {
+                                    Icon(Icons.Outlined.FileOpen, "Import", Modifier.size(20.dp))
+                                }
+                            }
+                            if (!compactActions) OutlinedButton(enabled = !busy, shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.graphicsLayer { alpha = (1f - headerProgress * 1.6f).coerceAtLeast(0f) },
+                                border = toolbarBorder, onClick = ::importDocuments,
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = toolbarFill,
+                                    contentColor = MaterialTheme.colorScheme.onSurface), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                                Icon(Icons.Outlined.FileOpen, null, Modifier.size(20.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text("Import", maxLines = 1, softWrap = false)
                             }
                         }
@@ -477,9 +687,13 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                             Icon(Icons.Outlined.Settings, "Settings", Modifier.size(20.dp))
                         }
                     }
-                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
-                        Column(Modifier.fillMaxWidth().revealHeaderSize { 1f - headerProgress }
-                            .onSizeChanged { searchHeight = it.height }.padding(top = 4.dp)
+                    LibraryHeaderSections(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        stableHeight = canCompact,
+                        searchVisible = { 1f - headerProgress },
+                        detailsVisible = { (1f - headerProgress) * (1f - keyboardProgress()) },
+                        search = {
+                        Column(Modifier.fillMaxWidth().onSizeChanged { searchHeight = it.height }.padding(top = 4.dp)
                             .then(if (compactHeader) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
                                 OutlinedTextField(query, { query = it }, placeholder = { Text("Search documents") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
                                     trailingIcon = { Row {
@@ -503,23 +717,31 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                     } },
                                     keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
                                     keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={ focus.clearFocus() }),
-                                    enabled = !compactHeader, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(searchFocus).onFocusChanged { if(it.isFocused) searching=true }, shape = androidx.compose.foundation.shape.CircleShape,
+                                    enabled = !compactHeader, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(searchFocus).onFocusChanged {
+                                        searchFocused = it.isFocused
+                                        if (it.isFocused) {
+                                            searchIme = true
+                                            searching = true
+                                        }
+                                    }, shape = androidx.compose.foundation.shape.CircleShape,
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .80f),
                                         unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                                     ))
-                                if (query.isNotBlank() && recognizing > 0) {
+                                if (query.isNotBlank() && automaticOcr && recognizing > 0) {
                                     Text("$recognizing pages still recognizing text…", style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                LaunchedEffect(revealSearch, headerState) {
+                                LaunchedEffect(revealSearch, compactHeader) {
                                     if (revealSearch && !compactHeader) {
                                         searchFocus.requestFocus()
                                         revealSearch = false
                                     }
                                 }
                         }
+                        },
+                        tabs = {
                             BoxWithConstraints(Modifier.fillMaxWidth().onSizeChanged { tabsHeight = it.height }
                                 .revealHeaderSize { 1f - keyboardProgress() }
                                 .then(browseSemantics).padding(top = 8.dp)) {
@@ -552,14 +774,23 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                     }
                                 }
                             }
-                            Column(Modifier.fillMaxWidth().revealHeaderSize { (1f - headerProgress) * (1f - keyboardProgress()) }
-                                .then(browseSemantics)
+                        },
+                        details = {
+                            Column(Modifier.fillMaxWidth().then(browseSemantics)
                                 .onSizeChanged { detailsHeight = it.height }.padding(top = 8.dp)
                                 .then(if (compactHeader) Modifier.semantics { hideFromAccessibility() } else Modifier),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (tab == 2) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("Folders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = { newFolder = true }) { Text("New folder") }
+                                    FilledTonalButton(
+                                        onClick = { newFolder = true }, enabled = !busy,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.CreateNewFolder, null, Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("New folder")
+                                    }
                                 }
                                 else {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -631,14 +862,15 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                     }
                                 }
                             }
-                    }
+                        }
+                    )
                 }
             }
         },
         bottomBar = {
             Box(Modifier.navigationBarsPadding()) {
                 if (selection.isEmpty()) Box(Modifier.revealHeaderSize { 1f - keyboardProgress() }.then(browseSemantics)) {
-                    FolioDock(false, !busy, backdrop, dockLens, library = {}, workspace = workspace, newDocument = { create(folder) })
+                    FolioDock(false, !busy, backdrop, dockLens, library = {}, workspace = workspace, newDocument = { dismissSearchKeyboard(); create(folder) })
                 }
             }
         }
@@ -654,23 +886,26 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                 override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
             }
         }
+        val libraryContentMotion = folioSectionEntrance(
+            Triple(folder, tab, grid) to query.isNotBlank(), animateInitial = false
+        )
         val dockInsets = remember(padding) {
             object : PaddingValues by PaddingValues() {
                 override fun calculateBottomPadding() = padding.calculateBottomPadding()
             }
         }
-        Column(Modifier.fillMaxSize().consumeWindowInsets(dockInsets).imePadding()
+        Column(Modifier.fillMaxSize().consumeWindowInsets(dockInsets).then(if (searchIme) Modifier.imePadding() else Modifier)
             .nestedScroll(headerScroll).clipToBounds().then(backdrop?.source ?: Modifier)
             .graphicsLayer {
                 translationY = if (moveContent) (1f - headerProgress) * (searchHeight + detailsHeight) else 0f
-            }.then(motion).padding(
+            }.then(motion).then(libraryContentMotion).padding(
             start = padding.calculateStartPadding(direction) + 16.dp,
             end = padding.calculateEndPadding(direction) + 16.dp
         )) {
             if (tab == 2) {
                 LazyColumn(Modifier.weight(1f), contentPadding = listPadding) {
                     items(state.folders.filter { it.name.contains(query, true) }, key = { it.id }) { item ->
-                        ListItem(headlineContent = { Text(item.name) }, leadingContent = { Icon(Icons.Outlined.Folder, null) },
+                        ListItem(headlineContent = { AdaptiveName(item.name, minLines = 1) }, leadingContent = { Icon(Icons.Outlined.Folder, null) },
                             supportingContent = { Text("${state.documents.count { it.folderId == item.id }} documents") },
                             trailingContent = { FolioOverflowButton("Folder actions for ${item.name}", { folderAction = item }) },
                             modifier = Modifier.clickable { folder = item.id; tab = 0 })
@@ -725,7 +960,10 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
             FolioMenuItem("Rename",{renameFolder=item;folderAction=null})
             MenuSeparator()
             Text("Deleting this folder keeps its documents in your library.",Modifier.padding(16.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            FolioMenuItem("Delete folder",{model.run {model.repository.deleteFolder(item.id);folderAction=null}})
+            FolioMenuItem("Delete folder", {
+                folderAction = null
+                model.run { model.repository.deleteFolder(item.id) }
+            })
         }
     }
     selected?.let { doc ->
@@ -811,6 +1049,68 @@ private fun LibraryDatePicker(
     }
 }
 
+// Measure each section at its natural height. A fold invalidates one parent layout,
+// not each text field and button group independently.
+@Composable
+private fun LibraryHeaderSections(
+    modifier: Modifier,
+    stableHeight: Boolean,
+    searchVisible: () -> Float,
+    detailsVisible: () -> Float,
+    search: @Composable () -> Unit,
+    tabs: @Composable () -> Unit,
+    details: @Composable () -> Unit
+) {
+    Layout(
+        modifier = modifier,
+        content = { Box { search() }; Box { tabs() }; Box { details() } }
+    ) { children, constraints ->
+        val content = constraints.copy(minWidth = 0, minHeight = 0)
+        val searchPlaceable = children[0].measure(content)
+        val tabsPlaceable = children[1].measure(content)
+        val detailsPlaceable = children[2].measure(content)
+        val height = if (stableHeight) searchPlaceable.height + detailsPlaceable.height
+            else (searchPlaceable.height * searchVisible()).roundToInt() +
+                (detailsPlaceable.height * detailsVisible()).roundToInt()
+        val width = maxOf(searchPlaceable.width, tabsPlaceable.width, detailsPlaceable.width)
+            .coerceIn(constraints.minWidth, constraints.maxWidth)
+        layout(width, (height + tabsPlaceable.height).coerceIn(constraints.minHeight, constraints.maxHeight)) {
+            val searchFraction = searchVisible()
+            val detailsFraction = detailsVisible()
+            val searchHeight = (searchPlaceable.height * searchFraction).roundToInt()
+            val detailsHeight = (detailsPlaceable.height * detailsFraction).roundToInt()
+            placeHeaderSection(searchPlaceable, 0, searchHeight, searchFraction)
+            tabsPlaceable.placeRelative(0, searchHeight)
+            placeHeaderSection(detailsPlaceable, searchHeight + tabsPlaceable.height, detailsHeight, detailsFraction)
+        }
+    }
+}
+
+private fun Placeable.PlacementScope.placeHeaderSection(
+    child: Placeable,
+    y: Int,
+    visibleHeight: Int,
+    fraction: Float
+) {
+    if (visibleHeight == 0) return
+    if (visibleHeight == child.height) {
+        child.placeRelative(0, y)
+        return
+    }
+    // Hide the part that no longer fits, while the child keeps its original measured size.
+    val aperture = object : Shape {
+        override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: LayoutDirection,
+            density: androidx.compose.ui.unit.Density): Outline =
+            Outline.Rectangle(Rect(0f, 0f, size.width, visibleHeight.toFloat()))
+    }
+    child.placeRelativeWithLayer(0, y) {
+        shape = aperture
+        clip = true
+        alpha = ((fraction - .45f) / .55f).coerceIn(0f, 1f)
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+    }
+}
+
 private fun Modifier.revealHeaderSize(horizontal: Boolean = false, fraction: () -> Float): Modifier =
     clipToBounds().layout { measurable, constraints ->
         val child = measurable.measure(constraints)
@@ -862,7 +1162,7 @@ private fun LibraryDocumentRow(
             verticalAlignment = Alignment.CenterVertically) {
             DocumentCover(doc, model, Modifier.size(54.dp, 68.dp), fadeIn = false)
             Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(doc.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                AdaptiveName(doc.title, minLines = 1)
                 Text("${doc.pageCount} ${if (doc.pageCount == 1) "page" else "pages"} · ${date(doc.modifiedAt)}",
                     maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
@@ -875,12 +1175,13 @@ private fun LibraryDocumentRow(
 
 @Composable
 private fun DocumentTile(doc: Document, model: LibraryViewModel, open: () -> Unit, actions: () -> Unit, chosen:Boolean, hold:()->Unit, star:()->Unit) {
-    val pages by remember(doc.id) { model.repository.dao.observePages(doc.id) }.collectAsStateWithLifecycle(emptyList())
+    val cover by remember(doc.id) { model.cover(doc.id) }.collectAsStateWithLifecycle(model.preparedCover(doc.id))
     val thumbnailBackdrop = rememberDockBackdrop(true)
     Column(Modifier.selectionAppearance(chosen).combinedClickable(onClick=open,onLongClick=hold).padding(8.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(.78f).contentOutline().background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
             Box(Modifier.matchParentSize().then(thumbnailBackdrop?.source ?: Modifier), contentAlignment = Alignment.Center) {
-                if (pages.isNotEmpty()) PageThumbnail(pages.first(),model,"Document preview",
+                val page = cover
+                if (page != null) PageThumbnail(page,model,"Document preview",
                     Modifier.fillMaxSize().padding(4.dp), fadeIn = false)
                 else Icon(Icons.Outlined.Description, null, tint = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.size(40.dp))
             }
@@ -890,7 +1191,7 @@ private fun DocumentTile(doc: Document, model: LibraryViewModel, open: () -> Uni
         }
         Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 4.dp, top = 4.dp, bottom = 4.dp)) {
-                Text(doc.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                AdaptiveName(doc.title, minimumSp = 12)
                 Text("${doc.pageCount} pages · ${date(doc.modifiedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!chosen) LibraryStar(doc, star)
@@ -900,9 +1201,10 @@ private fun DocumentTile(doc: Document, model: LibraryViewModel, open: () -> Uni
 
 @Composable
 internal fun DocumentCover(doc: Document,model: LibraryViewModel,modifier: Modifier,fadeIn: Boolean = true) {
-    val pages by remember(doc.id) { model.repository.dao.observePages(doc.id) }.collectAsStateWithLifecycle(emptyList())
+    val cover by remember(doc.id) { model.cover(doc.id) }.collectAsStateWithLifecycle(model.preparedCover(doc.id))
     Box(modifier,contentAlignment=Alignment.Center) {
-        if(pages.isNotEmpty()) PageThumbnail(pages.first(),model,"Document preview",Modifier.fillMaxSize(), fadeIn = fadeIn)
+        val page = cover
+        if(page != null) PageThumbnail(page,model,"Document preview",Modifier.fillMaxSize(), fadeIn = fadeIn)
         else Icon(Icons.Outlined.Description,null,tint=MaterialTheme.colorScheme.outline)
         if(doc.importedPdf) PdfBadge(Modifier.align(Alignment.BottomStart).padding(4.dp))
     }
@@ -981,12 +1283,15 @@ private fun EmptyState(icon: ImageVector, title: String, message: String) {
 }
 
 @Composable
-internal fun NameDialog(title: String, label: String, initial: String, busy: Boolean, dismiss: () -> Unit, optional: Boolean = false, validate: (String)->String? = { null }, creation: Boolean = false, save: (String) -> Unit) {
+internal fun NameDialog(title: String, label: String, initial: String, busy: Boolean, dismiss: () -> Unit, optional: Boolean = false, validate: (String)->String? = { null }, creation: Boolean = false, onSavedExit: (() -> Unit)? = null, save: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf(initial) }
     val problem = when { name.trim().length>120 -> "Use 120 characters or fewer."; name.isNotEmpty() && name.isBlank() && !optional -> "Enter a name."; else -> validate(name.trim()) }
-    val saveName = { save(name.trim()) }
+    val saveName = { keyboard: androidx.compose.ui.platform.SoftwareKeyboardController? ->
+        keyboard?.hide()
+        save(name.trim())
+    }
     val canSave = (optional || name.isNotBlank()) && problem == null && !busy
-    FolioDialog(onDismissRequest = dismiss, title = {
+    FolioDialog(onDismissRequest = dismiss, onSavedExit = onSavedExit, title = {
         if (creation) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
@@ -998,6 +1303,7 @@ internal fun NameDialog(title: String, label: String, initial: String, busy: Boo
         } else Text(title)
     }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val keyboard = LocalSoftwareKeyboardController.current
             if (creation) Text("Name your document, then add pages with the camera.")
             OutlinedTextField(
                 name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text(label) },
@@ -1006,12 +1312,13 @@ internal fun NameDialog(title: String, label: String, initial: String, busy: Boo
                     liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
                 }) } },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (canSave) saveName() })
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (canSave) saveName(keyboard) })
             )
         }
     }, confirmButton = {
-        if (creation) Button(onClick = saveName, enabled = canSave) { Text("Save") }
-        else TextButton(onClick = saveName, enabled = canSave) { Text("Save") }
+        val keyboard = LocalSoftwareKeyboardController.current
+        if (creation) Button(onClick = { saveName(keyboard) }, enabled = canSave) { Text("Save") }
+        else TextButton(onClick = { saveName(keyboard) }, enabled = canSave) { Text("Save") }
     }, dismissButton = {
         Row { if(optional) TextButton(onClick={ name="" }) { Text("Reset name") }; TextButton(onClick = dismiss, enabled = !busy) { Text("Cancel") } }
     })

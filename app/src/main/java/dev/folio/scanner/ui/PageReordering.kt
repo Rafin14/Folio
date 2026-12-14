@@ -70,6 +70,7 @@ internal fun ReorderablePageGrid(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     select: (String) -> Unit = {},
+    topOverlay: Dp = 0.dp,
     drop: (List<String>) -> Unit,
     preview: @Composable (String) -> Unit,
     content: @Composable (String?, String?) -> Unit
@@ -80,6 +81,7 @@ internal fun ReorderablePageGrid(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val inset = with(density) { bottomOverlay.toPx() }
+    val top = with(density) { topOverlay.toPx() }
     val edge = with(density) { 96.dp.toPx() }
     val speed = with(density) { 850.dp.toPx() }
     var dragged by remember { mutableStateOf<String?>(null) }
@@ -88,23 +90,23 @@ internal fun ReorderablePageGrid(
     fun bottom() = state.layoutInfo.viewportSize.height - inset
     fun updateTarget() {
         val info = state.layoutInfo
-        val y = finger.y.coerceIn(0f, bottom().coerceAtLeast(0f))
+        val y = finger.y.coerceIn(top, bottom().coerceAtLeast(top))
         val point = Offset(finger.x, y)
         target = info.visibleItemsInfo.asSequence().map { it to it.galleryBounds(info.beforeContentPadding) }
-            .filter { (_, bounds) -> bounds.bottom > 0f && bounds.top < bottom() }
+            .filter { (_, bounds) -> bounds.bottom > top && bounds.top < bottom() }
             .minByOrNull { (_, bounds) -> (bounds.center - point).getDistanceSquared() }
             ?.first?.key as? String ?: target
     }
-    LaunchedEffect(dragged, edge, speed, inset) {
+    LaunchedEffect(dragged, edge, speed, inset, top) {
         if (dragged != null) scrollWhileReordering(
-            state, { if (dragged == null) 0f else galleryEdgeSpeed(finger.y, bottom(), edge, speed) }
+            state, { if (dragged == null) 0f else galleryEdgeSpeed(finger.y - top, bottom() - top, edge, speed) }
         ) { if (dragged != null) updateTarget() }
     }
-    Box(modifier.clipToBounds().pointerInput(enabled, state, inset) {
+    Box(modifier.clipToBounds().pointerInput(enabled, state, inset, top) {
         if (!enabled) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (down.position.y >= bottom()) return@awaitEachGesture
+            if (down.position.y < top || down.position.y >= bottom()) return@awaitEachGesture
             val info = state.layoutInfo
             val id = info.visibleItemsInfo.firstOrNull {
                 it.galleryBounds(info.beforeContentPadding).contains(down.position)
@@ -144,7 +146,7 @@ internal fun ReorderablePageGrid(
                     val width = 76.dp.roundToPx()
                     val height = 98.dp.roundToPx()
                     val x = (finger.x - width / 2).roundToInt().coerceIn(0, (state.layoutInfo.viewportSize.width - width).coerceAtLeast(0))
-                    val y = (finger.y - height - 12.dp.toPx()).roundToInt().coerceIn(0, (bottom().roundToInt() - height).coerceAtLeast(0))
+                    val y = (finger.y - height - 12.dp.toPx()).roundToInt().coerceIn(top.roundToInt(), (bottom().roundToInt() - height).coerceAtLeast(top.roundToInt()))
                     IntOffset(x, y)
                 }.size(76.dp, 98.dp), shape = MaterialTheme.shapes.medium
             ) { Box(Modifier.fillMaxSize().padding(4.dp)) { preview(id) } }

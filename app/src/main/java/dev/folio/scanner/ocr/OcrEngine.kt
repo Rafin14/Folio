@@ -14,7 +14,7 @@ import java.nio.FloatBuffer
 import javax.inject.Inject
 import javax.inject.Singleton
 
-data class OcrMeasurement(val regions:List<TextRegion>,val initializationMs:Long,val preprocessMs:Long,val detectionMs:Long,val recognitionMs:Long,val postprocessMs:Long,val totalMs:Long,val detectorWidth:Int,val detectorHeight:Int,val provider:String="CPUExecutionProvider",val cpuFallback:Boolean=false,val detectionProvider:String="unverified",val recognitionProvider:String="unverified",val availableProviders:String="",val fallbackReason:String="")
+data class OcrMeasurement(val regions:List<TextRegion>,val initializationMs:Long,val preprocessMs:Long,val detectionMs:Long,val recognitionMs:Long,val postprocessMs:Long,val totalMs:Long,val detectorWidth:Int,val detectorHeight:Int,val threads:Int,val provider:String="CPUExecutionProvider",val cpuFallback:Boolean=false,val detectionProvider:String="unverified",val recognitionProvider:String="unverified",val availableProviders:String="",val fallbackReason:String="")
 @Singleton
 class OcrEngine @Inject constructor(@ApplicationContext private val context:Context) : AutoCloseable {
     private val env by lazy { OrtEnvironment.getEnvironment() }
@@ -22,7 +22,9 @@ class OcrEngine @Inject constructor(@ApplicationContext private val context:Cont
     private var retainedOptions:OrtSession.SessionOptions?=null
     private var characters:List<String> = emptyList()
     private var initializationMs=0L
-    internal var forceCpuForBenchmark=false
+    private var sessionThreads = 0
+    private val defaultBudget = OcrThreadBudget()
+    internal var forceCpu=false
     internal var probeWebGpuForBenchmark=false
     internal var isolatedHardwareProbe=false
     private var fallback=false
@@ -64,18 +66,22 @@ class OcrEngine @Inject constructor(@ApplicationContext private val context:Cont
                 check(dev.folio.scanner.backup.hashFile(temp)==expected); check(temp.renameTo(file))
             }; return file
         }
-        val available=OrtEnvironment.getAvailableProviders()
+        val cpuOnly = forceCpu || needsOcrIsolation()
+        val available = if (cpuOnly) emptySet() else OrtEnvironment.getAvailableProviders()
         // ORT 1.30.0 native WebGPU crashes on the verified CPH2747 during session creation.
         // Keep the diagnostic opt-in debug-only until this model/runtime path is reliable.
-        val webGpu=(isolatedHardwareProbe || dev.folio.scanner.BuildConfig.DEBUG && probeWebGpuForBenchmark) && !fallback && !forceCpuForBenchmark && OrtProvider.WEBGPU in available
-        hardware=webGpu || !fallback && ocrHardwareEligible(android.os.Build.VERSION.SDK_INT,OrtProvider.NNAPI in OrtEnvironment.getAvailableProviders(),forceCpuForBenchmark)
-        if(!hardware && !forceCpuForBenchmark) { fallback=true; fallbackReason="NNAPI unavailable or Android below 29" }
+        val webGpu=(isolatedHardwareProbe || dev.folio.scanner.BuildConfig.DEBUG && probeWebGpuForBenchmark) && !fallback && !cpuOnly && OrtProvider.WEBGPU in available
+        hardware=webGpu || !fallback && ocrHardwareEligible(android.os.Build.VERSION.SDK_INT,OrtProvider.NNAPI in available,cpuOnly)
+        if(!hardware && !forceCpu) { fallback=true; fallbackReason=if (cpuOnly) "Device compatibility mode" else "NNAPI unavailable or Android below 29" }
         requestedProvider=if(webGpu) "WebGPU" else if(hardware) "NNAPI" else "CPU"
         fun sessions(accelerate:Boolean) { val options=OrtSession.SessionOptions(); retainedOptions=options
-            options.setIntraOpNumThreads(2); options.setInterOpNumThreads(1)
+            options.setIntraOpNumThreads(sessionThreads); options.setInterOpNumThreads(1)
+            // Page and line shapes vary. Do not retain peak activation buffers between scans.
+            options.setCPUArenaAllocator(false)
+            options.setMemoryPatternOptimization(false)
+            options.addConfigEntry("session.intra_op.allow_spinning", "0")
             options.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL)
             if(accelerate && requestedProvider=="WebGPU") {
-                options.setMemoryPatternOptimization(false)
                 options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                 options.addWebGPU(emptyMap())
             }
@@ -96,9 +102,27 @@ class OcrEngine @Inject constructor(@ApplicationContext private val context:Cont
     private fun run(session:OrtSession,data:FloatArray,shape:LongArray):Pair<FloatArray,LongArray> =
         OnnxTensor.createTensor(env,FloatBuffer.wrap(data),shape).use { tensor ->
             session.run(mapOf("x" to tensor)).use { output -> val t=output[0] as OnnxTensor; val info=t.info as TensorInfo
-                val buffer=t.floatBuffer; val values=FloatArray(buffer.remaining()); buffer.get(values); values to info.shape }
+                // ORT returns a detached heap copy. Reuse it instead of copying all 18,710 scores per timestep again.
+                val buffer = t.floatBuffer
+                val values = if (buffer.hasArray() && buffer.arrayOffset() == 0 && buffer.position() == 0 &&
+                    buffer.remaining() == buffer.array().size) buffer.array()
+                else FloatArray(buffer.remaining()).also { buffer.get(it) }
+                values to info.shape
+            }
         }
-    @Synchronized fun recognize(bitmap:Bitmap,checkCancelled:()->Unit={}):OcrMeasurement = dev.folio.scanner.pdfanalysis.HeavyInferenceGate.run(context,checkCancelled) { recognizeProtected(bitmap,checkCancelled) }
+    @Synchronized fun recognize(
+        bitmap: Bitmap, checkCancelled: () -> Unit = {}, threads: Int = defaultBudget.nextPage(context)
+    ): OcrMeasurement = dev.folio.scanner.pdfanalysis.HeavyInferenceGate.run(context, checkCancelled) {
+        checkCancelled()
+        val width = threads.coerceIn(1, 6)
+        // Session options are fixed at construction. Retire both models together under
+        // the inference lock, preserving any previous fallback to CPU.
+        if (sessionThreads != width) {
+            if (det != null || rec != null) close()
+            sessionThreads = width
+        }
+        recognizeProtected(bitmap, checkCancelled)
+    }
     private fun recognizeProtected(bitmap:Bitmap,checkCancelled:()->Unit):OcrMeasurement {
         try { return recognizeOnce(bitmap,checkCancelled) } catch(error:OrtException) {
             if(!hardware) throw error
@@ -126,7 +150,7 @@ class OcrEngine @Inject constructor(@ApplicationContext private val context:Cont
                     regions+=TextRegion(decoded.first,box.points.flatMap { listOf((it.x/source.cols()).toDouble().coerceIn(0.0,1.0),(it.y/source.rows()).toDouble().coerceIn(0.0,1.0)) },decoded.second.toDouble().coerceIn(0.0,1.0))
                 } finally { crop.release() }
             }
-            return OcrMeasurement(regions,if(cold) initializationMs else 0,prep+recPrep,detection,recognition,post,now()-start,input.shape[3].toInt(),input.shape[2].toInt(),
+            return OcrMeasurement(regions,if(cold) initializationMs else 0,prep+recPrep,detection,recognition,post,now()-start,input.shape[3].toInt(),input.shape[2].toInt(),sessionThreads,
                 if(measuredProviders.isNotEmpty()) measuredProviders.joinToString("+") else if(hardware) "$requestedProvider requested; assignment unverified" else "CPUExecutionProvider",
                 fallback || hardware && "CPUExecutionProvider" in measuredProviders,
                 providerFor(requireNotNull(det)),if(boxes.isEmpty()) "not run (no regions)" else providerFor(requireNotNull(rec)),

@@ -59,8 +59,8 @@ android {
         applicationId = "dev.folio.scanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.2.1"
+        versionCode = 15
+        versionName = "2.2.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
         val webClient = local.getProperty("folio.google.webClientId", "").trim()
@@ -81,7 +81,7 @@ android {
                 isUniversalApk = true
             } else {
                 include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-                isUniversalApk = false
+                isUniversalApk = providers.gradleProperty("folio.localDelivery").orNull == "true"
             }
         }
     }
@@ -104,6 +104,10 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // Include the runtime profile and disable debugging in distribution builds.
+            if (providers.gradleProperty("folio.localDelivery").orNull == "true") isDebuggable = false
+        }
         release {
             signingConfig = if (unsignedRelease) null else signingConfigs.getByName("privateRelease")
             isMinifyEnabled = true

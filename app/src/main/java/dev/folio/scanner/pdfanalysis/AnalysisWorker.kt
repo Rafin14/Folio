@@ -15,6 +15,7 @@ import java.util.UUID
 
 internal class AnalysisConnection(private val context:Context,private val progress:(String)->Unit) {
     private val ready=CompletableDeferred<Messenger>();private var result:CompletableDeferred<Unit>?=null;private var bound=false
+    private val threadBudget = dev.folio.scanner.ocr.OcrThreadBudget()
     private var processId=0
     private var closed=false
     private val stopped=CompletableDeferred<Unit>()
@@ -40,7 +41,7 @@ internal class AnalysisConnection(private val context:Context,private val progre
     suspend fun page(folder:File,index:Int,cpu:Boolean,mode:OcrMode=OcrMode.LAYOUT_AWARE,request:String="",replaceOcr:Boolean=false) {
         val waiting=CompletableDeferred<Unit>();result=waiting
         try {
-            ready.await().send(Message.obtain(null,1).apply {replyTo=replies;data=Bundle().apply {putString("folder",folder.path);putInt("page",index);putBoolean("cpu",cpu);putString("mode",mode.name);putString("request",request);putBoolean("replaceOcr",replaceOcr)}})
+            ready.await().send(Message.obtain(null,1).apply {replyTo=replies;data=Bundle().apply {putString("folder",folder.path);putInt("page",index);putInt("threads",threadBudget.nextPage(context));putBoolean("cpu",cpu);putString("mode",mode.name);putString("request",request);putBoolean("replaceOcr",replaceOcr)}})
             try {withTimeout(240000) {waiting.await()}} catch(timeout:TimeoutCancellationException) {
                 if(processId>0 && processId!=android.os.Process.myPid()) android.os.Process.killProcess(processId)
                 throw IOException("Native analysis timed out; CPU retry required",timeout)

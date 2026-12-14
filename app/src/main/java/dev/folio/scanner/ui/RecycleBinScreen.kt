@@ -12,7 +12,6 @@ import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -81,7 +80,7 @@ internal fun RecycleBinScreen(model: LibraryViewModel,back: ()->Unit) {
                     FolioPanel(selected=key in selected) { Column(Modifier.padding(8.dp)) {
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             Checkbox(key in selected,onCheckedChange={ selected=if(it) selected+key else selected-key },enabled=!busy,modifier=Modifier.semantics { contentDescription="Select recycled page ${page.id}" })
-                            androidx.compose.foundation.Image(bitmap=remember(page.thumbnailUri) { android.graphics.BitmapFactory.decodeFile(page.thumbnailUri)?.asImageBitmap() ?: androidx.core.graphics.createBitmap(1,1).asImageBitmap() },contentDescription="Recycled page thumbnail",modifier=Modifier.size(56.dp,76.dp).contentOutline())
+                            PageThumbnail(page, model, "Recycled page thumbnail", Modifier.size(56.dp, 76.dp).contentOutline(), fadeIn = false)
                             Column(Modifier.weight(1f).padding(start=12.dp)) {
                                 Text(page.pageName ?: "Page ${(page.trashPosition ?: 0)+1}",style=MaterialTheme.typography.titleMedium)
                                 Text("Page from ${page.trashDocumentTitle}",style=MaterialTheme.typography.bodySmall)

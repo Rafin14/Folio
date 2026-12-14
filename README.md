@@ -8,9 +8,9 @@
 
 </div>
 
-## Folio 2.2.1
+## [Folio 2.2.11](https://github.com/Rafin14/Folio/releases/tag/v2.2.11)
 
-Folio 2.2.1 brings a frosted interface to the Library, PDF Workspace, scanner, editors and sheets. Customize blur and translucency in Appearance. The Library supports date filtering, pinned favorites and a page highlight when you open a text match. The scanner supports tap-to-focus and starts the crop view closer to the document. Open **Settings → Backup** for offline ZIP export and restore.
+Folio prepares covers as the Library opens and reuses saved previews when you open a PDF. Scan and PDF text recognition adjust CPU use between pages based on device capacity, battery level, heat and activity. On Samsung Exynos devices, page OCR runs in a separate CPU process. See the [changelog](CHANGELOG.md) for upgrade notes and testing limits.
 
 ## Screenshots and walkthrough
 
@@ -53,7 +53,7 @@ The new layout-analysis tools have a substantial memory requirement. DOCX recons
 
 ## Get started
 
-Android **8.0 / API 26+** is required. The universal ARM APK supports 32-bit and 64-bit ARM phones. See [BUILDING.md](BUILDING.md) to build it from source.
+Android **8.0 / API 26+** is required. The [universal APK](https://github.com/Rafin14/Folio/releases/latest) includes native libraries for 32-bit and 64-bit ARM and x86 devices. See [BUILDING.md](BUILDING.md) to build it from source.
 
 Open the downloaded APK and allow installation from that browser/file manager when Android asks.
 

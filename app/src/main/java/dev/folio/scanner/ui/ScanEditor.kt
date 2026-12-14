@@ -1,6 +1,9 @@
 package dev.folio.scanner.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,9 +22,11 @@ fun ScanEditor(id: String, model: LibraryViewModel, finished: (String) -> Unit, 
     fun back() { if (!busy) { if (loaded && draft == null) exit() else discard = true } }
     fun retakeScan() { if (!busy) draft?.let { scan -> model.run { model.repository.discardDraft(id); retake(scan.documentId, scan.replacement) } } }
     BackHandler { back() }
-    if (cropping) CropScreen(id, model, ::back, { cropping = false }, draft = true, retake = ::retakeScan)
-    else saved.SaveableStateProvider("filters") {
-        PageEditor(id, model, ::back, { cropping = true }, draft = true, retake = ::retakeScan, accepted = finished)
+    Box(Modifier.fillMaxSize().then(folioSectionEntrance(cropping, animateInitial = false))) {
+        if (cropping) CropScreen(id, model, ::back, { cropping = false }, draft = true, retake = ::retakeScan)
+        else saved.SaveableStateProvider("filters") {
+            PageEditor(id, model, ::back, { cropping = true }, draft = true, retake = ::retakeScan, accepted = finished)
+        }
     }
     if (discard) FolioDialog(onDismissRequest = { discard = false }, title = { Text("Discard this scan?") }, text = { Text("Your current scan and edits haven't been saved.") },
         confirmButton = { TextButton(onClick = { draft?.let { scan -> model.run { model.repository.discardDraft(id); finished(scan.documentId) } } }, enabled = !busy && draft != null) { Text("Discard") } },

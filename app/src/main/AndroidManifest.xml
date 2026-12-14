@@ -10,6 +10,7 @@
         android:supportsRtl="true" android:theme="@style/Theme.Folio">
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" />
         <provider android:name="ai.onnxruntime.TelemetryInitializer" tools:node="remove" />
+        <service android:name=".ocr.PageOcrService" android:exported="false" android:process=":page_ocr" />
         <service android:name=".pdfanalysis.PdfAnalysisService" android:exported="false" android:process=":pdfanalysis" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_paths" />

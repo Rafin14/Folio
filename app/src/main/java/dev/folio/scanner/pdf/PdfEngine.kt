@@ -199,14 +199,24 @@ class PdfEngine @Inject constructor() {
                 require(page in 1..input.numberOfPages)
                 PdfDocument(PdfWriter(single.path)).use { input.copyPagesTo(page, page, it) }
             }
-            PdfRenderer(ParcelFileDescriptor.open(single, ParcelFileDescriptor.MODE_READ_ONLY)).use { renderer ->
-                renderer.openPage(0).use { source ->
-                    val ratio = edge.toFloat() / maxOf(source.width, source.height)
-                    val bitmap = Bitmap.createBitmap((source.width * ratio).roundToInt().coerceAtLeast(1), (source.height * ratio).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                    try { bitmap.eraseColor(Color.WHITE); source.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); return bitmap }
-                    catch (error: Throwable) { bitmap.recycle(); throw error }
-                }
-            }
+            return renderSourcePage(single, 1, edge)
         } finally { single.delete() }
+    }
+
+    /** Render an unchanged page directly from an already-local, unencrypted PDF. */
+    internal fun renderSourcePage(file: File, page: Int, edge: Int): Bitmap {
+        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val document = try { PdfRenderer(descriptor) } catch (error: Throwable) {
+            descriptor.close()
+            throw error
+        }
+        document.use { renderer ->
+            renderer.openPage(page - 1).use { source ->
+                val ratio = edge.toFloat() / maxOf(source.width, source.height)
+                val bitmap = Bitmap.createBitmap((source.width * ratio).roundToInt().coerceAtLeast(1), (source.height * ratio).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                try { bitmap.eraseColor(Color.WHITE); source.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY); return bitmap }
+                catch (error: Throwable) { bitmap.recycle(); throw error }
+            }
+        }
     }
 }

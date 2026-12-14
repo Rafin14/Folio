@@ -132,7 +132,7 @@ class WorkspaceUiTest {
             compose.onNodeWithContentDescription("Search preview Page 10").assertIsDisplayed().performClick()
             compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("Preview page 10").fetchSemanticsNodes().any { it.boundsInRoot.height>0 } }
             compose.onNodeWithContentDescription("Preview page 10").assertIsDisplayed()
-            compose.onNodeWithText("Match").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Search match").assertIsDisplayed()
             val gallery = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
             val footer = compose.onNodeWithContentDescription("Print document").fetchSemanticsNode().boundsInRoot
             val density = compose.activity.resources.displayMetrics.density
@@ -143,6 +143,12 @@ class WorkspaceUiTest {
             assertTrue(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).takeScreenshot(
                 File(context.getExternalFilesDir(null), "folio-document-scroll-end.png")))
             compose.onAllNodesWithContentDescription("Enhanced page preview").assertCountEquals(0)
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.waitUntil(10000) {
+                compose.onNodeWithContentDescription("Search preview Page 10").isDisplayed()
+            }
+            compose.onNodeWithContentDescription("Close search").performClick()
+            compose.onNodeWithText("Search documents").assertIsDisplayed()
         } finally { runBlocking { docs.purgeForTest(doc) } }
     }
 }

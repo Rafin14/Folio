@@ -7,6 +7,46 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OcrProviderTest {
+    @Test fun currentPowerBudget() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val width = dev.folio.scanner.ocr.OcrThreadBudget().nextPage(context)
+        android.util.Log.i("FolioThreadTest", "Budget $width")
+        assertTrue(width in 1..minOf(6, Runtime.getRuntime().availableProcessors()))
+        InstrumentationRegistry.getArguments().getString("expectedThreads")?.let { assertEquals(it.toInt(), width) }
+    }
+
+    @Test fun changingWidthKeepsTextAndReusesUnchangedSessions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val bitmap = Bitmap.createBitmap(800, 1000, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 40f }
+        Canvas(bitmap).apply {
+            drawColor(Color.WHITE)
+            drawText("Invoice paid", 50f, 150f, paint)
+            drawText("Invoice number 12345", 50f, 250f, paint)
+        }
+        try {
+            OcrEngine(context).use { engine ->
+                engine.forceCpu = true
+                var baseline: List<String>? = null
+                for (count in listOf(2, 4, 6, 1)) {
+                    val first = engine.recognize(bitmap, threads = count)
+                    assertEquals(count, first.threads)
+                    assertTrue(first.regions.any { it.text.contains("Invoice", true) })
+                    if (baseline == null) baseline = first.regions.map { it.text }
+                    assertEquals(baseline, first.regions.map { it.text })
+                    val runs = List(3) {
+                        val warm = engine.recognize(bitmap, threads = count)
+                        assertEquals(0L, warm.initializationMs)
+                        assertEquals(count, warm.threads)
+                        assertEquals(baseline, warm.regions.map { it.text })
+                        warm.totalMs
+                    }
+                    android.util.Log.i("FolioThreadTest", "Threads=$count init=${first.initializationMs} warmMs=$runs")
+                }
+            }
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun automaticHardwareRequestAndCpuBaselineProduceTheSameEnglishText() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val bitmap=Bitmap.createBitmap(800,1000,Bitmap.Config.ARGB_8888)
@@ -14,7 +54,7 @@ class OcrProviderTest {
         val ink=Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.BLACK; textSize=40f }
         canvas.drawText("Invoice paid",50f,150f,ink); canvas.drawText("Invoice number 12345",50f,250f,ink)
         try {
-            val cpu=OcrEngine(context).use { engine -> engine.forceCpuForBenchmark=true; engine.recognize(bitmap) }
+            val cpu=OcrEngine(context).use { engine -> engine.forceCpu=true; engine.recognize(bitmap) }
             val auto=OcrEngine(context).use { engine -> engine.probeWebGpuForBenchmark=InstrumentationRegistry.getArguments().getString("probeWebGPU")=="true"; engine.recognize(bitmap) }
             assertEquals(cpu.regions.map { it.text },auto.regions.map { it.text })
             assertTrue(cpu.regions.any { it.text.contains("Invoice",true) })

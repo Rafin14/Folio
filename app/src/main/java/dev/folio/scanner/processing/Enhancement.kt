@@ -3,7 +3,7 @@ package dev.folio.scanner.processing
 data class Enhancement(
     val preset: String = "Original", val brightness: Double = 0.0, val contrast: Double = 1.0,
     val saturation: Double = 1.0, val sharpness: Double = 0.0, val threshold: Double = 12.0,
-    val shadow: Double = 0.0
+    val shadow: Double = 0.0, val cleanup: Int = BALANCED
 ) {
     val activePresets = if (preset == "Original") emptyList() else preset.split('+')
 
@@ -16,6 +16,7 @@ data class Enhancement(
         require(sharpness.isFinite() && sharpness in 0.0..2.0)
         require(threshold.isFinite() && threshold in 0.0..30.0)
         require(shadow.isFinite() && shadow in 0.0..1.0)
+        require(cleanup in 0..100)
     }
 
     val removesShadow get() = activePresets.any { it == "Auto" || it == "Document" || it == "No Shadow" }
@@ -35,13 +36,18 @@ data class Enhancement(
         return copy(preset = presets.filter { it in chosen }.joinToString("+").ifEmpty { "Original" })
     }
 
-    fun encode() = listOf(preset, brightness, contrast, saturation, sharpness, threshold, shadow).joinToString("|")
+    fun encode() = listOf(preset, brightness, contrast, saturation, sharpness, threshold, shadow, cleanup).joinToString("|")
     companion object {
+        const val BALANCED = 50
         val presets = listOf("Original", "Auto", "Black & White", "Grayscale", "Color", "No Shadow", "Document", "Sharpen", "Lighten")
         fun parse(value: String): Enhancement {
             val p = value.split('|')
-            require(p.size == 1 || p.size == 6 || p.size == 7) { "Invalid enhancement." }
-            return if (p.size == 1) Enhancement(p[0]) else Enhancement(p[0], p[1].toDouble(), p[2].toDouble(), p[3].toDouble(), p[4].toDouble(), p[5].toDouble(), p.getOrNull(6)?.toDouble() ?: 0.0)
+            require(p.size == 1 || p.size in 6..8) { "Invalid enhancement." }
+            // Previously saved binary recipes must still render identically on a later crop or resize.
+            val cleanup = p.getOrNull(7)?.toInt() ?: if (Enhancement(p[0]).usesThreshold) 0 else BALANCED
+            return if (p.size == 1) Enhancement(p[0], cleanup = cleanup)
+            else Enhancement(p[0], p[1].toDouble(), p[2].toDouble(), p[3].toDouble(), p[4].toDouble(),
+                p[5].toDouble(), p.getOrNull(6)?.toDouble() ?: 0.0, cleanup)
         }
 
         fun decode(value: String): Enhancement = runCatching { parse(value) }.getOrDefault(Enhancement())

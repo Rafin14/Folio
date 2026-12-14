@@ -25,13 +25,71 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.WorkInfo
 import dev.folio.scanner.pdf.*
+import dev.folio.scanner.data.Page
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
 
 @Composable
-fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(String)->Unit,initialSession:String="",importIntoFolio:Boolean=false,initialPage:Int=0,libraryDock:(()->Unit)?=null,dockLens:State<Float>?=null,motion:Modifier=Modifier,initialSearchMatch:Boolean=false) {
+internal fun ManagedPdfDestination(
+    id: String,
+    title: String,
+    match: String,
+    model: LibraryViewModel,
+    active: Boolean,
+    sourcePages: List<Page>,
+    ready: () -> Unit,
+    back: () -> Unit
+) {
+    var session by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var index by rememberSaveable(id, match) { mutableIntStateOf(0) }
+    var unavailable by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, match, active) {
+        if (!active || session != null) return@LaunchedEffect
+        var opened: String? = null
+        try {
+            if (match.isNotEmpty()) index = model.repository.dao.page(match)?.position ?: 0
+            session = withContext(Dispatchers.IO) {
+                model.utility.openManaged(id).also { opened = it }
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            opened?.let { workingCopy ->
+                withContext(kotlinx.coroutines.NonCancellable) { model.utility.discard(workingCopy) }
+            }
+            throw cancel
+        } catch (failure: Exception) {
+            android.util.Log.w("Folio PDF", "Could not open saved PDF", failure)
+            unavailable = true
+        }
+    }
+    val initialized = session
+    if (initialized != null) {
+        PdfWorkspace(null, model, back, {}, initialSession = initialized, importIntoFolio = true,
+            initialPage = index, initialSearchMatch = match.isNotEmpty(), openingTitle = title,
+            sourcePages = sourcePages, galleryReady = ready)
+    } else {
+        Scaffold(topBar = { FolioTopBar(
+            title = { DocumentBarTitle(title.ifBlank { "PDF document" }) },
+            expandedHeight = documentBarHeight(), translucent = true,
+            navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }
+        ) }) { padding ->
+            if (unavailable) Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text("Could not open this PDF.")
+            } else DestinationLoading("Opening PDF", Modifier.fillMaxSize().padding(padding))
+        }
+    }
+}
+
+private data class PdfWorkspaceSnapshot(
+    val id: String,
+    val metadata: org.json.JSONObject,
+    val pages: List<UtilityPage>
+)
+
+@Composable
+fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(String)->Unit,initialSession:String="",importIntoFolio:Boolean=false,initialPage:Int=0,libraryDock:(()->Unit)?=null,dockLens:State<Float>?=null,motion:Modifier=Modifier,initialSearchMatch:Boolean=false,openingTitle:String="",
+    sourcePages: List<Page> = emptyList(), galleryReady: () -> Unit = {}) {
     val utility=model.utility
     val library by model.state.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
@@ -42,7 +100,12 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     var sessionId by rememberSaveable { mutableStateOf(initialSession) }
     var analysisTool by rememberSaveable { mutableStateOf("") }
     var analysisSession by rememberSaveable { mutableStateOf("") }
-    if(analysisTool.isNotEmpty()) {PdfAnalysisScreen(model,analysisTool,analysisSession) {analysisTool="";analysisSession=""};return}
+    if (analysisTool.isNotEmpty()) {
+        Box(Modifier.fillMaxSize().then(folioSectionEntrance(analysisTool))) {
+            PdfAnalysisScreen(model, analysisTool, analysisSession) { analysisTool = ""; analysisSession = "" }
+        }
+        return
+    }
     var kind by rememberSaveable { mutableStateOf(if(initialSession.isEmpty()) "" else "edit") }
     var chooseSource by rememberSaveable { mutableStateOf(false) }
     var chooseManaged by rememberSaveable { mutableStateOf(false) }
@@ -66,24 +129,62 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     var licenses by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
     var leaving by remember {mutableStateOf(false)}
-    if(leaving) {
-        BackHandler { }
-        Scaffold {padding ->Column(Modifier.fillMaxSize().padding(padding),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
-            CircularProgressIndicator();Text("Cancelling safely…",Modifier.padding(16.dp))
-        }}
-        return
+    // Freeze the outgoing snapshot through disposal. A job update during discard must
+    // not swap a closing document for an empty workspace or a one-frame spinner.
+    val loadedSession by produceState<PdfWorkspaceSnapshot?>(null, sessionId, revision, jobs, leaving) {
+        if (leaving) return@produceState
+        val requested = sessionId
+        value = if (requested.isBlank()) null else try {
+            withContext(Dispatchers.IO) {
+                val metadata = utility.session(requested)
+                val pages = if (metadata.optString("kind") == "edit") {
+                    metadata.getJSONArray("pages").let { array ->
+                        List(array.length()) { UtilityPage.from(array.getJSONObject(it)) }
+                    }
+                } else emptyList()
+                PdfWorkspaceSnapshot(requested, metadata, pages)
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: java.io.FileNotFoundException) {
+            if (sessionId == requested) sessionId = ""
+            null
+        }
     }
-    val loadedSession by produceState<org.json.JSONObject?>(null,sessionId,revision,jobs) { val requested=sessionId; value=if(requested.isBlank()) null else try { withContext(Dispatchers.IO) { utility.session(requested).put("_session",requested) } } catch(t:kotlinx.coroutines.CancellationException) { throw t } catch(_:java.io.FileNotFoundException) { if(sessionId==requested) sessionId=""; null } }
-    val session=loadedSession?.takeIf { it.optString("_session")==sessionId }
+    val snapshot = loadedSession?.takeIf { it.id == sessionId }
+    val session = snapshot?.metadata
     val initialTitle=session?.optJSONArray("names")?.optString(0)?.let(::pdfFileStem)
     LaunchedEffect(initialSession,initialTitle) {if(initialSession.isNotEmpty() && sessionId==initialSession && initialTitle!=null) title=initialTitle}
     val sessionJobs=jobs.filter { "utility-$sessionId" in it.tags }
     val active=if(session?.has("workId")==true) sessionJobs.firstOrNull { it.id.toString()==session.getString("workId") } else sessionJobs.firstOrNull { !it.state.isFinished } ?: sessionJobs.firstOrNull()
     val working=active?.state?.isFinished==false || (session?.optString("state")=="pending" && active==null)
-    LaunchedEffect(active?.state,session?.optString("state")) { if(session?.optString("state")=="complete" || active?.state==WorkInfo.State.SUCCEEDED) { sessionId=""; choosingExport=false; completed=true; revision++;if(leaveAfterSave) {leaveAfterSave=false;if(initialSession.isNotEmpty()) back()} } else if(active?.state in listOf(WorkInfo.State.FAILED,WorkInfo.State.CANCELLED)) choosingExport=true }
-    suspend fun finishFolioSave(id:String) {savedFolio=true;revision++;if(leaveAfterSave) {utility.discard(id);sessionId="";choosingExport=false;leaveAfterSave=false;if(initialSession.isNotEmpty()) back()}}
+    LaunchedEffect(active?.state,session?.optString("state"),leaving) { if (leaving) return@LaunchedEffect
+        if(session?.optString("state")=="complete" || active?.state==WorkInfo.State.SUCCEEDED) { sessionId=""; choosingExport=false; completed=true; revision++;if(leaveAfterSave) {leaveAfterSave=false;if(initialSession.isNotEmpty()) back()} } else if(active?.state in listOf(WorkInfo.State.FAILED,WorkInfo.State.CANCELLED)) choosingExport=true }
+    suspend fun leaveSession(id: String, cancelWork: Boolean = false) {
+        leaving = true
+        try {
+            if (cancelWork) utility.cancelAndDiscard(id)
+            else utility.withSessionResources(id) { utility.discard(id) }
+            unsaved = false
+            cancelImport = false
+            leaveAfterSave = false
+            if (initialSession.isNotEmpty()) back()
+            else {
+                sessionId = ""
+                choosingExport = false
+                leaving = false
+            }
+        } catch (failure: Throwable) {
+            leaving = false
+            throw failure
+        }
+    }
+    suspend fun finishFolioSave(id: String) {
+        savedFolio = true
+        if (leaveAfterSave) leaveSession(id) else revision++
+    }
     fun close() {
-        if(busy) return
+        if(busy || leaving) return
         if(kind=="edit" && choosingExport && leaveAfterSave) {choosingExport=false;leaveAfterSave=false;gallery=true;return}
         if(sessionId.isNotEmpty() && kind=="edit" && !gallery && !choosingExport) {gallery=true;return}
         if(sessionId.isEmpty()) { back(); return }
@@ -92,20 +193,31 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
             if(!session.optBoolean("initialImportSaved")) {cancelImport=true;return}
             val id=sessionId
             if(session.optBoolean("dirty")) {unsaved=true;return}
-            model.run {utility.discard(id);sessionId="";back()}
+            model.run { leaveSession(id) }
             return
         }
         model.run {
             val discardId=sessionId
             val dirty=withContext(Dispatchers.IO) { utility.session(discardId).optBoolean("dirty") }
             if(dirty) unsaved=true else {
-                utility.discard(discardId);sessionId=""
-                if(initialSession.isNotEmpty()) back()
+                // Keep the outgoing gallery composed during pop. Clearing its id
+                // would reveal the workspace menu underneath the fading document.
+                leaveSession(discardId)
             }
         }
     }
 
     BackHandler { close() }
+    if (initialSession.isNotEmpty() && sessionId == initialSession && session == null) {
+        Scaffold(topBar = { FolioTopBar(
+            title = { DocumentBarTitle(openingTitle.ifBlank { "PDF document" }) },
+            expandedHeight = documentBarHeight(), translucent = true,
+            navigationIcon = { IconButton(onClick = ::close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }
+        ) }) { padding ->
+            DestinationLoading("Opening PDF", Modifier.fillMaxSize().padding(padding))
+        }
+        return
+    }
     val destinationType=if(kind in listOf("split","raster")) "groups" else "pdf"
     val rememberedFolder by produceState<Uri?>(null,destinationType,folderRevision) { value=withContext(Dispatchers.IO) { utility.rememberedDestination(destinationType) } }
     val folderLabel by produceState("",rememberedFolder) { value=rememberedFolder?.let { withContext(Dispatchers.IO) { runCatching { utility.name(it) }.getOrDefault("Selected folder") } }.orEmpty() }
@@ -137,9 +249,18 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     val dockVisible = sessionId.isEmpty() && initialSession.isEmpty() && libraryDock != null
     val backdrop = rememberDockBackdrop(dockVisible)
     if(sessionId.isNotEmpty() && session?.getString("kind")=="edit" && session.optString("state")!="complete" && active?.state!=WorkInfo.State.SUCCEEDED && !choosingExport && !working) {
-        val pageState=session.getJSONArray("pages").let { a -> List(a.length()) { UtilityPage.from(a.getJSONObject(it)) } }
-        if(gallery) PdfPageGallery(sessionId,pageState,pdfFileStem(session.getJSONArray("names").getString(0)),session.has("folioDocument"),model,selectedPdfPage,::close,saveToFolio=if(importIntoFolio && session.has("initialImportDocument") && (!session.optBoolean("initialImportSaved") || session.optBoolean("dirty"))) { {val id=sessionId;model.run {utility.persistInitialImport(id);savedFolio=true;revision++}} } else null,saving=busy,reordered={ordered -> val activeId=pageState.getOrNull(selectedPdfPage)?.id;selectedPdfPage=ordered.indexOfFirst {it.id==activeId}.coerceAtLeast(0);revision++},searchMatch=searchMatch) {index -> selectedPdfPage=index;searchMatch=false;gallery=false}
+        val pageState = requireNotNull(snapshot).pages
+        val storedPages = remember(sourcePages, session, library.documents) {
+            val sourceHash = session.optString("sourcePdfHash")
+            val documentId = session.optString("folioDocument")
+            if (sourceHash.isNotBlank() && library.documents.any {
+                    it.id == documentId && it.pdfHash == sourceHash && it.pdfRevision > 0
+                }) sourcePages else emptyList()
+        }
+        Box(Modifier.fillMaxSize().then(folioSectionEntrance(gallery, animateInitial = false))) {
+        if(gallery) PdfPageGallery(sessionId,pageState,pdfFileStem(session.getJSONArray("names").getString(0)),session.has("folioDocument"),model,selectedPdfPage,::close,saveToFolio=if(importIntoFolio && session.has("initialImportDocument") && (!session.optBoolean("initialImportSaved") || session.optBoolean("dirty"))) { {val id=sessionId;model.run {utility.persistInitialImport(id);savedFolio=true;revision++}} } else null,saving=busy,reordered={ordered -> val activeId=pageState.getOrNull(selectedPdfPage)?.id;selectedPdfPage=ordered.indexOfFirst {it.id==activeId}.coerceAtLeast(0);revision++},searchMatch=searchMatch,sourcePages=storedPages,galleryReady=galleryReady) {index -> selectedPdfPage=index;searchMatch=false;gallery=false}
         else PdfUtilityEditor(sessionId,pageState,model,::close,{ choosingExport=true },{ revision++ },initialPage=selectedPdfPage,showGallery={gallery=true},pageSelected={selectedPdfPage=it})
+        }
     } else Scaffold(modifier=Modifier.workspaceSwipe(sessionId.isEmpty() && !busy && !chooseSource && !chooseManaged && !chooseDocs && !licenses,false,back),topBar={ Box(motion.fillMaxWidth()) { FolioTopBar(title={ Text("PDF workspace") },navigationIcon={ IconButton(onClick=::close,enabled=!busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back") } },actions={if(sessionId.isNotEmpty()) Box {
         FolioOverflowButton("PDF operation menu", { operationMenu = true })
         FolioOverflowMenu(operationMenu,{operationMenu=false},when(kind) {"merge" -> "Merge PDF"; "split" -> "Split PDF"; "raster" -> "PDF to Image"; "images" -> "Image to PDF"; "edit" -> "Edit PDF"; else -> "Generate PDF"}) {
@@ -201,7 +322,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     if(chooseDocs) FolioPageChooser(model,false,{ chooseDocs=false },pdfOnly=true) { selected -> model.run {
         sessionId=utility.fromPages(selected,pdfOnly=true); kind="generate"; title=selected.map { it.documentId }.distinct().mapNotNull { id -> library.documents.find { it.id==id }?.title }.joinToString(" "); chooseDocs=false; revision++
     } }
-    if(cancelImport) FolioDialog(onDismissRequest={cancelImport=false},title={Text("Cancel Import?")},text={Text("This PDF has not been saved to Folio. Do you want to cancel the import? Your original file will remain unchanged.")},confirmButton={OutlinedButton(colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick=discard@{if(leaving) return@discard;val id=sessionId;leaving=true;model.run {try {utility.cancelAndDiscard(id);sessionId="";cancelImport=false;back()} finally {leaving=false}}}) {Text("Discard Import")}},dismissButton={TextButton(onClick={cancelImport=false}) {Text("Keep Importing")}})
+    if(cancelImport) FolioDialog(onDismissRequest={cancelImport=false},title={Text("Cancel Import?")},text={Text("This PDF has not been saved to Folio. Do you want to cancel the import? Your original file will remain unchanged.")},confirmButton={OutlinedButton(colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick=discard@{if(leaving) return@discard;val id=sessionId;model.run { leaveSession(id, cancelWork = true) }}) {Text("Discard Import")}},dismissButton={TextButton(onClick={cancelImport=false}) {Text("Keep Importing")}})
     if(unsaved) FolioDialog(
         onDismissRequest={ unsaved=false },
         title={ Text("Leave with unsaved changes?") },
@@ -209,7 +330,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
         confirmButton={
             Column(Modifier.padding(bottom=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp),horizontalAlignment=Alignment.End) {
                 Button(onClick={ unsaved=false; choosingExport=true;leaveAfterSave=true },enabled=!working && !busy) { Text("Save and Export") }
-                OutlinedButton(colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick=leave@{ if(leaving) return@leave;val discardId=sessionId;leaving=true; model.run {try {utility.cancelAndDiscard(discardId);sessionId="";choosingExport=false;unsaved=false;revision++;if(initialSession.isNotEmpty()) back()} finally {leaving=false}} }) { Text(if(working) "Discard and Leave" else "Discard Changes and Leave") }
+                OutlinedButton(colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick=leave@{ if(leaving) return@leave;val discardId=sessionId;model.run { leaveSession(discardId, cancelWork = true) } }) { Text(if(working) "Discard and Leave" else "Discard Changes and Leave") }
                 TextButton(onClick={ unsaved=false }) { Text(if(working) "Continue Processing" else "Continue Editing") }
             }
         }

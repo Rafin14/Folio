@@ -19,6 +19,9 @@ fun togglePageChoice(selected:List<FolioPageChoice>,page:FolioPageChoice,single:
 data class PdfInk(val color:Int,val width:Float,val points:List<InkPoint>)
 data class PdfNote(val text:String,val x:Float=.08f,val y:Float=.12f,val color:Int,val size:Float=.025f)
 data class UtilityPage(val id:String=UUID.randomUUID().toString(),val source:Int,val rotation:Int=0,val replacement:String="",val ink:List<PdfInk> = emptyList(),val notes:List<PdfNote> = emptyList()) {
+    val unchangedSource: Boolean
+        get() = rotation == 0 && replacement.isEmpty() && ink.isEmpty() && notes.isEmpty()
+
     fun rotated()=copy(rotation=(rotation+90)%360,ink=ink.map { it.copy(points=it.points.map { p -> InkPoint(1-p.y,p.x) }) },notes=notes.map { it.copy(x=1-it.y,y=it.x) })
     fun json()=JSONObject().put("id",id).put("source",source).put("rotation",rotation).put("replacement",replacement)
         .put("ink",JSONArray(ink.map { s -> JSONObject().put("color",s.color).put("width",s.width).put("points",JSONArray(s.points.map { JSONArray(listOf(it.x,it.y)) })) }))

@@ -60,6 +60,10 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
     val owner = LocalLifecycleOwner.current
     val busy by model.busy.collectAsStateWithLifecycle()
     var permitted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+    if (permitted) androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        dev.folio.scanner.ocr.OcrActivity.scanning = true
+        onPauseOrDispose { dev.folio.scanner.ocr.OcrActivity.scanning = false }
+    }
     var requested by rememberSaveable { mutableStateOf(false) }
     var front by rememberSaveable { mutableStateOf(false) }
     var torch by rememberSaveable { mutableStateOf(false) }

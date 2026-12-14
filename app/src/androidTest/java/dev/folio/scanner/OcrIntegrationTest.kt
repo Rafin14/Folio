@@ -15,6 +15,24 @@ import java.io.File
 import java.util.UUID
 
 class OcrIntegrationTest {
+    @Test fun workerDisconnectAndRejectedBindReleaseConnection() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        for (disconnect in listOf(true, false)) {
+            var released = false
+            val context = object : android.content.ContextWrapper(target) {
+                override fun bindService(intent: android.content.Intent, conn: android.content.ServiceConnection, flags: Int): Boolean {
+                    if (disconnect) conn.onServiceDisconnected(requireNotNull(intent.component))
+                    return disconnect
+                }
+                override fun unbindService(conn: android.content.ServiceConnection) { released = true }
+            }
+            val page = Page("id", "doc", 0, "o", "p", "t", 100, 100)
+            val error = runCatching { recognizeInWorker(context, File(target.cacheDir, "unused"), page) }.exceptionOrNull()
+            assertTrue(error is OcrWorkerStopped && error.disconnected == disconnect)
+            assertTrue(released)
+        }
+    }
+
     @Test fun indexedMultipleWordQueriesReplaceAndRejectStaleModelData()=runBlocking {
         val context=InstrumentationRegistry.getInstrumentation().targetContext; val name="fts-test-${UUID.randomUUID()}"
         val db=Room.databaseBuilder(context,FolioDatabase::class.java,name).addCallback(StorageModule.ocrCallback).build()
@@ -54,6 +72,12 @@ class OcrIntegrationTest {
             assertTrue(parseRegions(result.regions).size>=4)
             val hits=db.documents().searchOcr(searchExpression("newt")).first(); assertEquals(id,hits.single().pageId)
             val firstTime=result.modifiedAt; repo.execute(id); assertEquals(firstTime,db.documents().ocr(id)!!.modifiedAt)
+            assertTrue(result.diagnostics, Regex("threads=[1-6] ").containsMatchIn(result.diagnostics))
+            android.util.Log.i("FolioThreadTest", "Repository " + result.diagnostics.substringAfter("threads=").substringBefore(" ") + " threads")
+            val isolated = dev.folio.scanner.ocr.recognizeInWorker(context, source, page, threads = 1)
+            assertTrue(isolated.diagnostics, isolated.diagnostics.contains("threads=1 "))
+            assertTrue(isolated.diagnostics.contains("CPUExecutionProvider"))
+            assertTrue(isolated.regions.any { it.text.contains("Newton", true) })
             val original=File(page.originalImageUri); val held=File(original.path+".test-held")
             check(original.renameTo(held))
             try {
@@ -62,6 +86,10 @@ class OcrIntegrationTest {
                 assertEquals("queued",db.documents().ocr(id)!!.status)
                 repo.failedAfterRetries(id); assertEquals("failed",db.documents().ocr(id)!!.status)
             } finally { check(held.renameTo(original)) }
+            db.documents().save(OcrResult(id, "", 0, status = "processing", diagnostics = "attempt=3"))
+            assertTrue(repo.execute(id))
+            assertEquals("failed", db.documents().ocr(id)!!.status)
+            assertTrue(original.isFile)
             assertTrue(repo.execute(id)); assertEquals("complete",db.documents().ocr(id)!!.status)
             File(context.getExternalFilesDir(null),"ocr-benchmark.txt").writeText("device=${android.os.Build.MODEL} api=${android.os.Build.VERSION.SDK_INT} ${result.diagnostics}\n")
             docs.delete(doc); assertTrue(db.documents().searchOcr(searchExpression("Newton")).first().isEmpty())
