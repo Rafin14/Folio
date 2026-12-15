@@ -10,7 +10,7 @@
 
 ## [Folio 2.2.11](https://github.com/Rafin14/Folio/releases/tag/v2.2.11)
 
-Folio prepares covers as the Library opens and reuses saved previews when you open a PDF. Scan and PDF text recognition adjust CPU use between pages based on device capacity, battery level, heat and activity. On Samsung Exynos devices, page OCR runs in a separate CPU process. See the [changelog](CHANGELOG.md) for upgrade notes and testing limits.
+Folio remembers your place in the Library, reuses PDF previews and adjusts offline text recognition to your battery level and device temperature. [See what changed since 2.2.8 and how to update](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 
