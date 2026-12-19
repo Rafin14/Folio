@@ -1,0 +1,16 @@
+Folio · Privacy policy
+
+Your library
+Folio uses the camera when you scan and reads files that you select. Documents, photos, originals, edits, page order, folders, recognized text and PDF analysis are stored locally. Text recognition runs on your device. Folio does not need a Google account for local use.
+
+Sharing and backups
+When you share, print, copy or export, the selected destination or app can access that content. Local backup files can contain your entire library. Keep them in a protected location.
+
+Optional Google Drive backup
+If you connect Drive, Google provides your account identity and authorization. Folio stores identity and backup mappings locally. When you authorize a backup, Folio sends documents, original and edited images, supported text, metadata and Recycle Bin contents to your Google Drive over HTTPS. Folio does not encrypt the files separately before upload. Google handles those files under its own privacy policy. Optional metadata access is used for ownership checks before removal.
+
+Retention and removal
+You can remove documents from the Recycle Bin to delete local copies permanently. Uninstalling removes app-private files. Exported files and backups may remain. Disconnecting your Google account does not erase Drive backups. Use the separate cloud removal option or manage files directly in Drive. You can revoke access in your Google account.
+
+Questions
+Use the Folio project’s support channel on GitHub. Do not post documents, account details or other private information in a public issue.

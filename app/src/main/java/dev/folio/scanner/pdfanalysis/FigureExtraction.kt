@@ -16,13 +16,15 @@ data class Figure(val id:String,val page:Int,val box:Box,val label:String,val fo
 private fun Box.intersects(b:Box)=right>=b.left && left<=b.right && bottom>=b.top && top<=b.bottom
 fun figureFormat(page:AnalysisPage,region:Box):Pair<FigureFormat,Int> {
     val objects=List(page.objects.length()) {page.objects.getJSONObject(it)}.filter {boxFrom(it.getJSONArray("box")).intersects(region)}
-    if(objects.size==1 && objects.single().optBoolean("originalJpeg") && boxFrom(objects.single().getJSONArray("box")).overlap(region)>.97f) return FigureFormat.JPEG to objects.single().getInt("index")
+    // Never export invisible margins or layers behind text, overlays or annotations.
+    if(page.annotations==0 && objects.size==1 && objects.single().optBoolean("originalJpeg") &&
+        region == region.clipped(page.width,page.height) && boxFrom(objects.single().getJSONArray("box")) == region) return FigureFormat.JPEG to objects.single().getInt("index")
     val vector=objects.isNotEmpty() && objects.any {it.getInt("type")==2} && page.annotations==0 && objects.all {obj ->
         val b=boxFrom(obj.getJSONArray("box"));obj.getInt("type") in listOf(1,2) && !obj.optBoolean("clipped") && b.left>=region.left-1 && b.right<=region.right+1 && b.top>=region.top-1 && b.bottom<=region.bottom+1
     }
     return (if(vector) FigureFormat.VECTOR else FigureFormat.PNG) to -1
 }
-fun reconcileFigures(page:AnalysisPage):List<Figure> {
+fun reconcileFigures(page:AnalysisPage, includeOriginals:Boolean=false):List<Figure> {
     val result=mutableListOf<Figure>()
     fun retain(box:Box,label:String) {
         val clipped=box.clipped(page.width,page.height);if(clipped.width<8 || clipped.height<8 || result.any {it.box.overlap(clipped)>.7f}) return
@@ -34,12 +36,28 @@ fun reconcileFigures(page:AnalysisPage):List<Figure> {
     repeat(page.objects.length()) {i ->val obj=page.objects.getJSONObject(i);if(obj.getInt("type")==3) {
         val b=boxFrom(obj.getJSONArray("box"));if(result.none {it.box.overlap(b)>.5f || it.box.contains((b.left+b.right)/2,(b.top+b.bottom)/2)}) retain(b,"embedded image")
     }}
+    if (includeOriginals) {
+        repeat(page.objects.length()) { n ->
+            val obj=page.objects.getJSONObject(n)
+            if (obj.optInt("type")!=3 || !obj.optBoolean("originalJpeg")) return@repeat
+            val index=obj.getInt("index")
+            val box=boxFrom(obj.getJSONArray("box"))
+            val full=box.width*box.height>=page.width*page.height*.8f
+            val label=if(full) "Full-page scan" else "Embedded image"
+            val dims=if(obj.optInt("pixelWidth")>0) " · ${obj.optInt("pixelWidth")} × ${obj.optInt("pixelHeight")}" else ""
+            val existing=result.indexOfFirst { it.format==FigureFormat.JPEG && it.objectIndex==index }
+            if (existing>=0) result[existing]=result[existing].copy(label=label+dims,box=box)
+            else if (box.width>=8 && box.height>=8 && figureFormat(page,box).first==FigureFormat.JPEG)
+                result+=Figure("${page.index}-original-$index",page.index,box,label+dims,FigureFormat.JPEG,index)
+        }
+    }
     return result
 }
 data class FigureOutput(val file:File,val format:FigureFormat)
 fun extractFigure(pdf:PdfiumDocument,page:AnalysisPage,figure:Figure,folder:File,cancelled:()->Unit={}):FigureOutput {
     cancelled();val box=figure.box.clipped(page.width,page.height);require(box.width>=8 && box.height>=8)
-    val safeFormat=figureFormat(page,box);val stem="figure-${figure.id}"
+    val safeFormat=figureFormat(page,box)
+    val stem="figure-${figure.id}"
     if(safeFormat.first==FigureFormat.JPEG) {
         val file=File(folder,"$stem.jpg");pdf.originalJpeg(page.index,safeFormat.second,file);cancelled()
         val options=android.graphics.BitmapFactory.Options().apply {inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeFile(file.path,options);check(options.outWidth>0 && options.outHeight>0)
@@ -48,6 +66,7 @@ fun extractFigure(pdf:PdfiumDocument,page:AnalysisPage,figure:Figure,folder:File
     if(safeFormat.first==FigureFormat.VECTOR) {
         val file=File(folder,"$stem.pdf")
         try {pdf.vectorRegion(page,box,file);PdfiumDocument(file).use {check(it.count==1)};cancelled();return FigureOutput(file,FigureFormat.VECTOR)}
+        catch(cancel:java.util.concurrent.CancellationException) {file.delete();throw cancel}
         catch(_:IllegalStateException) {file.delete()} // Composite objects fall back truthfully to PNG.
     }
     val bitmap=pdf.render(page.index,4000)

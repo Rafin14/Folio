@@ -223,6 +223,57 @@ class PdfWorkspaceIntegrationTest {
             assertArrayEquals(retained,bytes(oldFile))
         } finally { cleanup() }
     }
+    @Test fun changedSplitPlanAtSameDestinationKeepsCompletedFiles()=runBlocking {
+        val src=source("Retarget ${UUID.randomUUID()}.pdf")
+        try {
+            val id=open("split",listOf(src))
+            resolver.call(parent,"fault",null,Bundle().apply { putInt("after",1) })
+            try { direct(id,tree,"Retarget","1,2-4",true); fail("Expected storage interruption") } catch(_:java.io.FileNotFoundException) { }
+            val oldFolder=Uri.parse(utility.session(id).getString("outputFolder")); resources+=oldFolder
+            val oldFile=children(oldFolder).first { it.first.endsWith("Page 1.pdf") }.second; val retained=bytes(oldFile)
+            utility.enqueue(id,tree,true,"Retarget","1-2,3-4")
+            val workId=utility.work.getWorkInfosByTag("utility-$id").get().single().id
+            val info=withTimeout(90000) {
+                while(true) { val current=utility.work.getWorkInfoById(workId).get(); if(current?.state?.isFinished==true) return@withTimeout current; delay(200) }
+                error("unreachable")
+            }
+            assertEquals(androidx.work.WorkInfo.State.SUCCEEDED,info.state)
+            val output=Uri.parse(utility.session(id).getString("outputFolder")); assertNotEquals(oldFolder,output)
+            resources+=output
+            assertTrue(children(output).any { it.first.endsWith("Pages 1-2.pdf") })
+            assertEquals(2,children(output).size)
+            children(output).forEach { (_,uri) -> PdfRenderer(resolver.openFileDescriptor(uri,"r")!!).use { assertEquals(2,it.pageCount) } }
+            assertArrayEquals(retained,bytes(oldFile))
+        } finally { cleanup() }
+    }
+    @Test fun changedRasterPlanAtSameDestinationKeepsCompletedFiles()=runBlocking {
+        val src=source("Retarget ${UUID.randomUUID()}.pdf")
+        try {
+            val id=open("raster",listOf(src))
+            resolver.call(parent,"fault",null,Bundle().apply { putInt("after",1) })
+            try { direct(id,tree,"Retarget","1,2",true); fail("Expected storage interruption") } catch(_:java.io.FileNotFoundException) { }
+            val oldFolder=Uri.parse(utility.session(id).getString("outputFolder")); resources+=oldFolder
+            val oldFile=children(oldFolder).first { it.first.endsWith("Page 1.png") }.second; val retained=bytes(oldFile)
+            utility.enqueue(id,tree,true,"Retarget","2,3")
+            val workId=utility.work.getWorkInfosByTag("utility-$id").get().single().id
+            val info=withTimeout(90000) {
+                while(true) { val current=utility.work.getWorkInfoById(workId).get(); if(current?.state?.isFinished==true) return@withTimeout current; delay(200) }
+                error("unreachable")
+            }
+            assertEquals(androidx.work.WorkInfo.State.SUCCEEDED,info.state)
+            val output=Uri.parse(utility.session(id).getString("outputFolder")); assertNotEquals(oldFolder,output)
+            resources+=output
+            val images=children(output)
+            assertEquals(2,images.size)
+            for (number in 2..3) {
+                val file=images.single { it.first.endsWith("Page $number.png") }.second
+                val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                resolver.openInputStream(file)!!.use { android.graphics.BitmapFactory.decodeStream(it,null,bounds) }
+                assertTrue(bounds.outWidth>0 && bounds.outHeight>0)
+            }
+            assertArrayEquals(retained,bytes(oldFile))
+        } finally { cleanup() }
+    }
     @Test fun splitRangesRasterFoldersAndPartialRetryPreserveLibrary()=runBlocking {
         val before=utility.documents.dao.allDocuments(); val src=source("Research Paper ${UUID.randomUUID()}.pdf"); val original=bytes(src)
         try {
@@ -267,5 +318,37 @@ class PdfWorkspaceIntegrationTest {
             val gen=utility.fromDocuments(listOf(document)); sessions+=gen; val generated=create("Generated ${UUID.randomUUID()}.pdf"); direct(gen,generated,"Generated")
             assertEquals(documentsBefore,utility.documents.dao.allDocuments()); assertEquals(pages,utility.documents.dao.pages(document)); assertArrayEquals(originalPage,File(pages.single().originalImageUri).readBytes()); assertTrue(utility.documents.dao.pdfs(document).isEmpty()); PdfRenderer(resolver.openFileDescriptor(generated,"r")!!).use { assertEquals(1,it.pageCount) }
         } finally { cleanup(); if(document.isNotEmpty()) utility.documents.purgeForTest(document) }
+    }
+
+    @Test fun composePdfPreservesNativeTextAndBoundaries()=runBlocking {
+        val pdf=source("Selectable ${UUID.randomUUID()}.pdf")
+        val image=create("Image ${UUID.randomUUID()}.jpg","image/jpeg")
+        val bitmap=Bitmap.createBitmap(100,160,Bitmap.Config.ARGB_8888)
+        try {
+            resolver.openOutputStream(image)!!.use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,95,it)) }
+            val original=bytes(pdf)
+            val id=utility.addInputs("",listOf(pdf,image)).also { sessions+=it }
+            val rows=utility.session(id).composition()
+            assertEquals(5,rows.size)
+            val broken=create("Invalid ${UUID.randomUUID()}.pdf")
+            assertTrue(runCatching { utility.addInputs(id,listOf(broken)) }.isFailure)
+            assertEquals(rows,utility.session(id).composition())
+            val revised=listOf(rows.last(),rows[2],rows[0])
+            utility.updateComposition(id,rows,revised)
+            utility.addInputs(id,listOf(image))
+            val appended=utility.session(id).composition()
+            assertEquals(4,appended.size)
+            assertTrue(runCatching { utility.updateComposition(id,revised,rows) }.isFailure)
+            assertEquals(appended,utility.session(id).composition())
+            utility.updateComposition(id,appended,revised)
+            val target=create("Combined ${UUID.randomUUID()}.pdf")
+            direct(id,target,"Combined")
+            PdfDocument(PdfReader(bytes(target).inputStream())).use { out ->
+                assertEquals(3,out.numberOfPages)
+                assertTrue(com.itextpdf.kernel.pdf.canvas.parser.PdfTextExtractor.getTextFromPage(out.getPage(2)).contains("PAGE 3"))
+                assertTrue(com.itextpdf.kernel.pdf.canvas.parser.PdfTextExtractor.getTextFromPage(out.getPage(3)).contains("PAGE 1"))
+            }
+            assertArrayEquals(original,bytes(pdf))
+        } finally { bitmap.recycle();cleanup() }
     }
 }

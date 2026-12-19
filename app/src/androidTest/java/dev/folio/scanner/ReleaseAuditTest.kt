@@ -73,6 +73,7 @@ class ReleaseAuditTest {
                 workspaceItem("Edit PDF"); text("Edit PDF").performClick(); capture("$theme-edit-source-dialog")
                 text("Cancel").performClick()
                 workspaceItem("Generate PDF"); text("Generate PDF").performClick()
+                compose.onNodeWithText("Folio Documents",substring=false).performClick()
                 capture("$theme-folio-page-chooser")
                 val actionBounds = compose.onNode(hasClickAction() and hasText("Continue", substring=false)).fetchSemanticsNode().boundsInRoot
                 val minimumHeight = 48f * context.resources.displayMetrics.density

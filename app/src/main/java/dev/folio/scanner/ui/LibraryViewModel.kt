@@ -19,6 +19,24 @@ data class LibraryState(val documents: List<Document> = emptyList(), val folders
 class LibraryViewModel @Inject constructor(val repository: DocumentRepository, val pipeline: dev.folio.scanner.processing.ImagePipeline, val pdfs: dev.folio.scanner.pdf.PdfRepository, val backups: dev.folio.scanner.backup.FolioBackupRepository, val ocr:dev.folio.scanner.ocr.OcrRepository, val utility:dev.folio.scanner.pdf.PdfUtility) : ViewModel() {
     val error = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
+    internal data class CompositionSave(val session:String,val progress:Float=0f,val receipt:String="")
+    internal val compositionSave=MutableStateFlow<CompositionSave?>(null)
+    private var saveJob:kotlinx.coroutines.Job?=null
+    internal fun cancelCompositionSave() { saveJob?.cancel() }
+    internal fun saveComposition(id:String,title:String) {
+        if (saveJob?.isActive==true) return
+        saveJob=run {
+            compositionSave.value=CompositionSave(id)
+            try {
+                val receipt=utility.saveComposition(id,title) { done,total ->
+                    compositionSave.value=CompositionSave(id,done.toFloat()/total)
+                }
+                compositionSave.value=CompositionSave(id,1f,receipt)
+            } finally {
+                if (compositionSave.value?.receipt.isNullOrBlank()) compositionSave.value=null
+            }
+        }
+    }
     val preparingPdf = MutableStateFlow(false)
     val localBackupRunning = MutableStateFlow(false)
     val localBackupFeedback = MutableStateFlow<String?>(null)

@@ -35,10 +35,14 @@ class ManagedModel(private val context:Context,private val asset:String,private 
    val opts=OrtSession.SessionOptions();options=opts;val start=now()
    try {
     opts.setIntraOpNumThreads(2);opts.setInterOpNumThreads(1)
+    // Match the page OCR engine. A scan must not pin peak activation buffers for the next page.
+    opts.setCPUArenaAllocator(false)
+    opts.setMemoryPatternOptimization(false)
+    opts.addConfigEntry("session.intra_op.allow_spinning","0")
     opts.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
     when(requested) {
      "NNAPI" -> opts.addNnapi(EnumSet.of(NNAPIFlags.CPU_DISABLED))
-     "WEBGPU" -> {opts.setMemoryPatternOptimization(false);opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);opts.addWebGPU(emptyMap())}
+     "WEBGPU" -> {opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);opts.addWebGPU(emptyMap())}
      "XNNPACK" -> opts.addXnnpack(mapOf("intra_op_num_threads" to "2"))
     }
     opts.enableProfiling(File(context.cacheDir,"provider-${UUID.randomUUID()}").path)

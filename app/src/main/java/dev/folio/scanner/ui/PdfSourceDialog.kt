@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable internal fun PdfSourceDialog(title:String,storage:()->Unit,folio:()->Unit,dismiss:()->Unit) {
     FolioDialog(onDismissRequest=dismiss,title={Text(title)},text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text("Choose a PDF source",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (title == "Generate PDF") "Add PDFs, photos or scanned pages." else "Choose a PDF source",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         listOf(Triple("Select from Storage",Icons.Outlined.FolderOpen,storage),Triple("Folio Documents",Icons.Outlined.Description,folio)).forEach {(label,icon,action) ->
             Surface(onClick=action,shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.92f),border=BorderStroke(.5.dp,MaterialTheme.colorScheme.outlineVariant)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=14.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {

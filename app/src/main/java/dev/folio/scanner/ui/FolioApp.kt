@@ -311,7 +311,7 @@ fun FolioApp(model: LibraryViewModel) {
                     it.startsWith("document/") || it.startsWith("managed-pdf/") || it.startsWith("pdf-import/")
                 }
                 if (libraryVisible || gallery) {
-                    val library = nav.getBackStackEntry("library")
+                    val library = remember(nav, top) { nav.getBackStackEntry("library") }
                     library.LocalOwnersProvider(libraryState) {
                         val libraryMotion = Modifier.graphicsLayer {
                             translationX = if (slidingTabs) size.width * .24f * (1f - dockLens.value) else 0f
@@ -1263,6 +1263,7 @@ private fun SettingsScreen(theme: String, change: (String) -> Unit, back: () -> 
                     ListItem(headlineContent={ Text("Text recognition") },supportingContent={ Text("Offline · English printed documents") },leadingContent={ Icon(Icons.AutoMirrored.Outlined.TextSnippet,null) },trailingContent={ Icon(Icons.Outlined.ChevronRight,null) },colors=panels,modifier=Modifier.clickable(onClick=ocr))
                 }
             }
+            AboutFolio()
             FolioPanel {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Private by default", style = MaterialTheme.typography.titleMedium)

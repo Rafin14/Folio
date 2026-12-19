@@ -16,11 +16,27 @@ import kotlin.math.floor
 /** Native/GPU work stays in a private process. One retained layout and OCR session per job. */
 class PdfAnalysisService:Service() {
     private val executor=Executors.newSingleThreadExecutor()
+    // Only the serial executor accesses the current PDF. Close it before acknowledging cancellation.
+    private var source: File? = null
+    private var document: PdfiumDocument? = null
+    private fun releaseDocument() {
+        document?.close()
+        document=null
+        source=null
+    }
+    private fun documentFor(input:File):PdfiumDocument {
+        if (source != input) {
+            releaseDocument()
+            document=PdfiumDocument(input)
+            source=input
+        }
+        return requireNotNull(document)
+    }
     private val cancelled=AtomicBoolean();private val busy=AtomicBoolean()
     private var layout:PPDocLayoutV3Detector?=null;private var ocr:OcrEngine?=null;private var policy=""
     private val messenger=Messenger(Handler(Looper.getMainLooper()) { message ->
         when(message.what) {
-            2 -> {cancelled.set(true);val reply=message.replyTo;executor.execute {if(reply!=null) report(reply,7,"Stopped")}}
+            2 -> {cancelled.set(true);val reply=message.replyTo;executor.execute {releaseDocument();if(reply!=null) report(reply,7,"Stopped")}}
             1 -> {
                 val reply=message.replyTo
                 if(!busy.compareAndSet(false,true)) report(reply,5,"Previous analysis is still finishing. Retry shortly.")
@@ -36,16 +52,19 @@ class PdfAnalysisService:Service() {
         try {
             val folder=File(requireNotNull(data.getString("folder"))).canonicalFile
             require(folder.toPath().startsWith(File(filesDir,"pdf-utility").canonicalFile.toPath()) && folder.isDirectory)
-            val index=data.getInt("page");val cpu=data.getBoolean("cpu");val nextPolicy=if(cpu) "CPU" else "AUTO"
+            val index=data.getInt("page");val cpu=data.getBoolean("cpu") || dev.folio.scanner.ocr.needsOcrIsolation();val nextPolicy=if(cpu) "CPU" else "AUTO"
             // All OCR crops on a page share one budget. Layout sessions are independent.
             val threads = data.getInt("threads", 2)
             if(policy!=nextPolicy) {layout?.close();ocr?.close();layout=null;ocr=null;policy=nextPolicy}
-            PdfiumDocument(File(folder,"input-0")).use { pdf ->
+            documentFor(File(folder,"input-0")).let { pdf ->
                 require(index in 0 until pdf.count);check();report(reply,3,"Reading page ${index+1}")
                 val bitmap=pdf.render(index)
                 try {
-                    val size=pdf.size(index);val inspection=pdf.inspect(index,bitmap.width,bitmap.height)
+                    val size=pdf.size(index)
                     val mode=OcrMode.valueOf(data.getString("mode") ?: OcrMode.LAYOUT_AWARE.name)
+                    val inspection=if (mode==OcrMode.FULL_PAGE)
+                        org.json.JSONObject().put("characters",JSONArray()).put("objects",JSONArray())
+                    else pdf.inspect(index,bitmap.width,bitmap.height)
                     val array=inspection.getJSONArray("characters")
                     val lines=JSONArray();val diagnostics=StringBuilder()
                     var regions:MutableList<AnalysisRegion>
@@ -110,7 +129,7 @@ class PdfAnalysisService:Service() {
         } catch(_:OutOfMemoryError) {report(reply,5,"Insufficient memory for this page. Close other apps and retry using CPU.")}
         catch(_:java.util.concurrent.CancellationException) {report(reply,5,"Analysis cancelled")}
         catch(error:Exception) {report(reply,5,error.message?.take(240) ?: "PDF analysis failed")}
-        finally {busy.set(false);completed?.let {report(reply,4,it.toString())}}
+        finally {if(completed==null) releaseDocument();busy.set(false);completed?.let {report(reply,4,it.toString())}}
     }
-    override fun onDestroy() {cancelled.set(true);executor.execute {layout?.close();ocr?.close()};executor.shutdown();super.onDestroy()}
+    override fun onDestroy() {cancelled.set(true);executor.execute {releaseDocument();layout?.close();ocr?.close()};executor.shutdown();super.onDestroy()}
 }

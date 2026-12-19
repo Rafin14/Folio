@@ -32,10 +32,15 @@ open class BackupWorker(context:Context,parameters:WorkerParameters):CoroutineWo
             val automatic=inputData.getBoolean("automatic",false)
             val operation=inputData.getString("operation") ?: if(automatic) repository.automaticOperation(epoch) else null
             if(operation==null) return Result.success()
-            setForeground(getForegroundInfo())
+            if (!automatic) setForeground(getForegroundInfo())
             repository.execute(operation) { done,total -> setProgress(workDataOf("done" to done,"total" to total)) }
-            if(automatic && repository.hasPendingChanges()) Result.retry() else Result.success()
-        } catch(cancel:CancellationException) { repository.cancelled(epoch); throw cancel }
+            if(automatic && repository.hasPendingChanges()) repository.continueAutomatic(epoch)
+            Result.success()
+        } catch (_: AutomaticBatchComplete) {
+            repository.continueAutomatic(epoch)
+            Result.success()
+        }
+        catch(cancel:CancellationException) { repository.cancelled(epoch); throw cancel }
         catch(error:Exception) {
             val retry=runAttemptCount<8 && when(error) {
                 is DriveFailure -> BackupPlanner.retryable(error.code,error.reason)
@@ -48,3 +53,6 @@ open class BackupWorker(context:Context,parameters:WorkerParameters):CoroutineWo
     }
 }
 class RestoreWorker(context:Context,parameters:WorkerParameters):BackupWorker(context,parameters)
+
+/** The snapshot and verified asset records are retained for the next WorkManager slice. */
+internal class AutomaticBatchComplete : Exception()

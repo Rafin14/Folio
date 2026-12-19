@@ -78,7 +78,10 @@ fun BackupScreen(repository:FolioBackupRepository,back:()->Unit) {
                 Text("Drive removal verified for ${accountDeletions.count { it.state=="delete-complete" }} permanently deleted item(s). Other cloud backups may remain.",style=MaterialTheme.typography.bodySmall)
             }
             if(state.email.isEmpty() || state.error.contains("Reconnect",ignoreCase=true)) {
-                OutlinedButton(enabled=!busy,onClick={ action {
+                if (dev.folio.scanner.BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
+                    Text("Google Drive isn’t configured for this build. You can still export and restore a local backup.",
+                        color=MaterialTheme.colorScheme.onSurfaceVariant)
+                } else OutlinedButton(enabled=!busy,onClick={ action {
                     pendingEmail=repository.auth.selectAccount(context)
                     inspecting=false
                     val authorization=repository.auth.connect(pendingEmail)

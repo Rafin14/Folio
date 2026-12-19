@@ -8,9 +8,9 @@
 
 </div>
 
-## [Folio 2.2.11](https://github.com/Rafin14/Folio/releases/tag/v2.2.11)
+## [Folio 2.2.12](https://github.com/Rafin14/Folio/releases/tag/v2.2.12)
 
-Folio remembers your place in the Library, reuses PDF previews and adjusts offline text recognition to your battery level and device temperature. [See what changed since 2.2.8 and how to update](CHANGELOG.md).
+Preview a split before saving, combine scans with photos and PDF pages, or copy a recognized table straight into a spreadsheet. [See what changed and how to update](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 
@@ -35,7 +35,7 @@ Earlier workflow screenshots: [PDF Workspace](docs/images/pdf-workspace.png), [p
 | **Edit** | Retained originals, crop zoom with a fixed magnifier, stacked enhancement presets with undo and redo, Before/After preview, and shared page sizing from the gallery or editor. |
 | **Organize** | Folders, pinned favorites, created- and modified-date filters, grid and list views, sorting, long-press selection and page ordering. |
 | **Read & search** | Offline PaddleOCR, background or on-demand extraction, library text search, selectable text, highlighted word/phrase matches with previous/next navigation. |
-| **PDF Workspace** | Generate PDF from saved Folio PDF pages, image to PDF, merge, split, PDF to PNG, and edit a working copy: draw, rotate, reorder, remove or replace pages. |
+| **PDF Workspace** | Combine scans, photos and PDF pages, merge PDFs, split by range or group size, export PNGs, and draw on, rotate, reorder, remove or replace pages in a working copy. |
 | **Analyze PDFs offline** | Layout-Aware OCR with native text reuse or Full Page OCR using PaddleOCR directly, current-page/document processing, region/page copying and TXT export; original-image/vector figure extraction with a labeled PNG fallback; editable or layout-preserving DOCX conversion. |
 | **Share & print** | Android Sharesheet, PDF/image exports, separate or combined documents, selected-page exports, Android print preview for all or selected pages. |
 | **Recover** | Document/page Recycle Bin, restoration, permanent deletion, automatic removal after 60 days. |
@@ -43,13 +43,15 @@ Earlier workflow screenshots: [PDF Workspace](docs/images/pdf-workspace.png), [p
 
 PDF replacement accepts an image or a selected PDF page, with a live **Match Page Size** preview. Exports offer quality/compression and password protection where supported. Larger PDF jobs provide progress, cancellation and interrupted-operation recovery.
 
-The PDF Workspace works with device files independently of the library and exports new files; it does not overwrite the original device source PDF. Device and imported Folio PDFs open in a page gallery before editing. An initial import is saved only with **Save to Folio**; Back offers **Keep Importing** or **Discard Import**. The gallery supports grid/list views, individual or select-all page selection, and **Print**, **Share**, and **Export**. Selected outputs follow the current gallery order; without a selection, printing and exporting include every page. Long-press drag reorders pages when selection is inactive.
+The PDF Workspace can use device files independently of the library. Exports leave the original device PDF intact. Device and imported Folio PDFs open in a page gallery before editing. An initial import is saved only with **Save to Folio**; Back offers **Keep Importing** or **Discard Import**. The gallery supports grid/list views, individual or select-all page selection, and **Print**, **Share**, and **Export**. Selected outputs follow the current gallery order; without a selection, printing and exporting include every page. Long-press drag reorders pages when selection is inactive.
 
 Returning from the editor to the gallery keeps the working copy and refreshes changed thumbnails. A warning appears when leaving a gallery with unsaved edits. Imported Folio PDFs can be explicitly saved to storage, overwritten transactionally in Folio, or saved as a new Folio PDF. The editor supports bounded pinch zoom and panning with aligned drawings. PDF editing is page manipulation and drawing, not editing existing PDF text.
 
 **OCR PDF search** finds words and phrases across processed pages without running recognition again. Previous/next navigation wraps through the matches and updates both selectable text and the page preview. Layout-Aware results highlight the matching layout blocks; Full Page results use stored text-line boundaries. Preview highlights remain aligned while zooming and panning. These are region highlights, not estimated word-level boxes.
 
-The new layout-analysis tools have a substantial memory requirement. DOCX reconstruction is best effort: ruled tables become editable cells where recognized, while ambiguous tables fall back to editable text with a warning.
+When Layout-Aware OCR recognizes a table grid, you can preview the cells and copy or export the table. Choose TSV for spreadsheets, Markdown for simple tables, or HTML or JSON to retain recognized merged cells. CSV and plain text are also available. If the grid is unclear, copy the region as text.
+
+Layout analysis can use substantial memory. DOCX reconstruction is best effort: ruled tables become editable cells where recognized, while ambiguous tables fall back to editable text with a warning.
 
 ## Get started
 

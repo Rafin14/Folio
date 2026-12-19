@@ -239,11 +239,14 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
             PeriodicWorkRequestBuilder<BackupWorker>(15,TimeUnit.MINUTES).setConstraints(constraints()).setInputData(workDataOf("automatic" to true,"epoch" to epoch()))
                 .addTag(TAG).addTag(AUTO_TAG).addTag(PERIODIC).build())
     }
-    private fun enqueueAutomatic() {
+    private fun enqueueAutomatic(continuation:Boolean=false) {
         if(!state.value.backupUnlocked || !state.value.automatic || state.value.email.isBlank() || cloudBarrier) return
-        work.enqueueUniqueWork("folio-drive-auto",ExistingWorkPolicy.KEEP,
+        work.enqueueUniqueWork("folio-drive-auto",if(continuation) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<BackupWorker>().setConstraints(constraints()).setInputData(workDataOf("automatic" to true,"epoch" to epoch()))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).addTag(TAG).addTag(AUTO_TAG).build())
+    }
+    internal fun continueAutomatic(expected:String) {
+        if (isCurrent(expected)) enqueueAutomatic(continuation=true)
     }
     private fun epoch()=prefs.getString("epoch","").orEmpty()
     fun cancel() {
@@ -514,8 +517,16 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
             val snapshot=BackupManifest.decode(ready.readBytes(),false).withoutDeleted(alreadyDeleted)
             val root=remote.folder(); val total=snapshot.assets.size+1; var done=0; report(done,total)
             associateBackup(snapshot,email,root)
+            val batchStart=android.os.SystemClock.elapsedRealtime()
+            var uploaded=0
+            var verifiedCount=0
             suspend fun upload(key:String,hash:String,bytes:Long,file:File,role:String,name:String):String {
-                guard(); var record=dao.backupRecord(key)
+                guard()
+                if (automatic && role=="asset" && (uploaded>=32 || (done>verifiedCount && android.os.SystemClock.elapsedRealtime()-batchStart>=360_000L))) {
+                    updateFor(expected) { putBoolean("running",false); putString("status","Automatic backup will resume") }
+                    throw AutomaticBatchComplete()
+                }
+                val record=dao.backupRecord(key)
                 if(record?.state=="complete" && record.hash==hash && record.session==root && remote.exists(record.remoteId)) return record.remoteId
                 val found=remote.list(root,role,hash).firstOrNull()
                 if(found!=null) { dao.save(BackupRecord(key,found.id,hash,bytes,System.currentTimeMillis(),"complete",root)); return found.id }
@@ -525,9 +536,22 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
                 }
                 val session=record?.takeIf { it.hash==hash && it.state=="uploading" }?.session?.takeIf { it.isNotEmpty() }?.let { runCatching { vault.open(it) }.getOrNull() }
                 val remoteId=remote.upload(root,name,role,hash,file,session) { url -> guard(); dao.save(BackupRecord(key,"",hash,bytes,System.currentTimeMillis(),"uploading",vault.seal(url))) }
+                uploaded++
                 guard(); dao.save(BackupRecord(key,remoteId,hash,bytes,System.currentTimeMillis(),"complete",root)); return remoteId
             }
+            // One paginated listing revalidates the completed prefix across worker slices.
+            // Never resume by position alone: Drive files may have been removed or replaced.
+            val verified = if (automatic) {
+                val inventory = remote.list(root,"asset").associate { it.id to it.hash }
+                dao.backupRecords("$email:asset:$root:").filter {
+                    it.state=="complete" && it.session==root && inventory[it.remoteId]==it.hash
+                }.associate { it.hash to it.remoteId }
+            } else emptyMap()
             val assets=snapshot.assets.map { asset ->
+                verified[asset.hash]?.let {
+                    done++; verifiedCount++
+                    return@map asset.copy(remoteId=it)
+                }
                 val remoteId=upload("$email:asset:${asset.hash}",asset.hash,asset.bytes,File(dir,"assets/${asset.hash}"),"asset",asset.hash)
                 dao.save(BackupRecord("$email:asset:$root:${asset.hash}",remoteId,asset.hash,asset.bytes,System.currentTimeMillis(),"complete",root))
                 report(++done,total); asset.copy(remoteId=remoteId)
@@ -541,7 +565,7 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
                 remote.download(prior.file.id,previous,BackupManifest.MAX_MANIFEST_BYTES.toLong())
                 if(hashFile(previous)==prior.checksum) {
                     val old=BackupManifest.decode(previous.readBytes())
-                    if(sameBackupContent(old,manifest) && old.assets.all { remote.exists(it.remoteId) }) {
+                    if(sameBackupContent(old,manifest) && old.assets.map { it.remoteId } == manifest.assets.map { it.remoteId }) {
                         reused=prior.file.id
                         dao.save(BackupRecord("$email:manifest:$id",prior.file.id,prior.checksum,previous.length(),System.currentTimeMillis(),"complete",root))
                     }

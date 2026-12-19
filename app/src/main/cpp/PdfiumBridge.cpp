@@ -107,6 +107,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_folio_scanner_pdfanalysis_PdfiumNa
             bool clipped=clip && API(FPDFClipPath_CountPaths)(clip)>0;
             bool jpeg=false;
             if(type==FPDF_PAGEOBJ_IMAGE && API(FPDFImageObj_GetImageFilterCount)(object)==1) {char filter[64]{};API(FPDFImageObj_GetImageFilter)(object,0,filter,sizeof(filter));jpeg=std::string(filter)=="DCTDecode";}
+            unsigned int imageWidth=0, imageHeight=0;
+            if (type==FPDF_PAGEOBJ_IMAGE && API(FPDFImageObj_GetImagePixelSize)(object,&imageWidth,&imageHeight))
+                out<<",\"pixelWidth\":"<<imageWidth<<",\"pixelHeight\":"<<imageHeight;
             bool original=jpeg&&!clipped&&matrix.a>0&&matrix.d>0&&std::abs(matrix.b)<.001&&std::abs(matrix.c)<.001&&opaqueImage(reinterpret_cast<FPDF_DOCUMENT>(doc),page.value,object,matrix);
             out<<",\"clipped\":"<<(clipped?"true":"false")<<",\"originalJpeg\":"<<(original?"true":"false");
             out<<",\"segments\":[";

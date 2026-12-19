@@ -12,7 +12,7 @@ class DriveDeletionWorker(context:Context,parameters:WorkerParameters):BackupWor
         val purge=inputData.getBoolean("purge",false)
         if(email.isEmpty() || email!=repository.state.value.email || !purge && repository.pendingDeletions(email)==0) return Result.success()
         return try {
-            setForeground(getForegroundInfo())
+            if (purge && runAttemptCount==0) setForeground(getForegroundInfo())
             if(purge) { if(repository.executeCloudPurge(email)) Result.success() else Result.retry() }
             else { repository.executeDeletions(email); Result.success() }
         }

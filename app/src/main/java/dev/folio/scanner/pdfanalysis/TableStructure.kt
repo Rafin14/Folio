@@ -77,22 +77,55 @@ fun recognizeTable(bitmap:Bitmap,page:AnalysisPage,region:AnalysisRegion):WordTa
                 };previous=point
             }
         }}
-        val table=reconstructGrid(horizontal,vertical,region.order) {cell ->
-            val native=buildString {repeat(page.characters.length()) {i ->val char=page.characters.getJSONObject(i);val box=boxFrom(char.getJSONArray("box"));if(cell.contains((box.left+box.right)/2,(box.top+box.bottom)/2)) {val code=char.getInt("unicode");if(Character.isValidCodePoint(code)) append(Character.toChars(code))}}}.trim()
-            if(native.count(Char::isLetterOrDigit)>0) native else List(page.lines.length()) {page.lines.getJSONObject(it)}.filter {val box=boxFrom(it.getJSONArray("box"));cell.contains((box.left+box.right)/2,(box.top+box.bottom)/2)}.sortedBy {boxFrom(it.getJSONArray("box")).top}.joinToString("\n") {it.getString("text")}
-        } ?: return null
-        val xs=clustered(vertical.map {it.fixed},3f);val ys=clustered(horizontal.map {it.fixed},3f)
-        return table.copy(cells=table.cells.map {cell ->
+        // Bucket tokens once. A spanning cell then joins the buckets covered by its borders.
+        val xs=clustered(vertical.map {it.fixed},3f)
+        val ys=clustered(horizontal.map {it.fixed},3f)
+        val table=reconstructGrid(horizontal,vertical,region.order) { "" } ?: return null
+        if(table.cells.size<2) return null
+        val columns=xs.size-1
+        val owners=IntArray(columns*table.rows)
+        table.cells.forEachIndexed { i,c ->
+            for (r in c.row until c.row+c.rowSpan) for (col in c.column until c.column+c.columnSpan)
+                owners[r*columns+col]=i
+        }
+        val characters=List(table.cells.size) { mutableListOf<org.json.JSONObject>() }
+        val lines=List(table.cells.size) { mutableListOf<org.json.JSONObject>() }
+        fun bucket(edges:List<Float>,value:Float):Int {
+            val pos=edges.binarySearch(value)
+            return if(pos<0) -pos-2 else pos
+        }
+        fun assign(items:org.json.JSONArray,targets:List<MutableList<org.json.JSONObject>>) {
+            repeat(items.length()) { i ->
+                val item=items.getJSONObject(i)
+                val bounds=boxFrom(item.getJSONArray("box"))
+                val row=bucket(ys,(bounds.top+bounds.bottom)/2)
+                val col=bucket(xs,(bounds.left+bounds.right)/2)
+                if(row in 0 until table.rows && col in 0 until columns)
+                    targets[owners[row*columns+col]]+=item
+            }
+        }
+        assign(page.characters,characters)
+        assign(page.lines,lines)
+        return table.copy(cells=table.cells.mapIndexed { index,cell ->
             val bounds=Box(xs[cell.column],ys[cell.row],xs[cell.column+cell.columnSpan],ys[cell.row+cell.rowSpan])
-            val chars=List(page.characters.length()) {page.characters.getJSONObject(it)}.filter {val box=boxFrom(it.getJSONArray("box"));bounds.contains((box.left+box.right)/2,(box.top+box.bottom)/2) && it.getInt("unicode")>32}
-            val textBoxes=if(chars.isNotEmpty()) chars.map {boxFrom(it.getJSONArray("box"))} else List(page.lines.length()) {page.lines.getJSONObject(it)}.map {boxFrom(it.getJSONArray("box"))}.filter {bounds.contains((it.left+it.right)/2,(it.top+it.bottom)/2)}
+            val native=buildString {
+                for (token in characters[index]) {
+                    val code=token.getInt("unicode")
+                    if(Character.isValidCodePoint(code)) append(Character.toChars(code))
+                }
+            }.trim()
+            val chars=characters[index].filter { it.getInt("unicode")>32 }
+            val textBoxes=(chars.ifEmpty { lines[index] }).map { boxFrom(it.getJSONArray("box")) }
+            if(chars.isEmpty() && textBoxes.any { it.left < bounds.left-5 || it.right > bounds.right+5 }) return null
+            val value=if(native.any(Char::isLetterOrDigit) || lines[index].isEmpty()) native
+                else lines[index].sortedBy { boxFrom(it.getJSONArray("box")).top }.joinToString("\n") { it.getString("text") }
             val alignment=if(textBoxes.isEmpty()) "left" else {
                 val left=textBoxes.minOf {it.left}-bounds.left;val right=bounds.right-textBoxes.maxOf {it.right}
                 when {abs(left-right)<bounds.width*.08 ->"center";right<bounds.width*.12 && left>bounds.width*.2 ->"right";else->"left"}
             }
             val size=chars.map {it.optDouble("size",10.0)}.filter {it.isFinite() && it>0}.average().takeIf {it.isFinite()} ?: 10.0
             val font=chars.map {it.optString("font")}.filter {it.isNotBlank()}.groupingBy {it}.eachCount().maxByOrNull {it.value}?.key?.substringAfter('+') ?: "Arial"
-            cell.copy(alignment=alignment,size=size,bold=chars.isNotEmpty() && chars.count {it.optBoolean("bold")}>chars.size/2,font=font)
+            cell.copy(text=value,alignment=alignment,size=size,bold=chars.isNotEmpty() && chars.count {it.optBoolean("bold")}>chars.size/2,font=font)
         })
     } finally {rgba.release();gray.release();binary.release();hm.release();vm.release();hierarchy.release();if(crop!==bitmap) crop.recycle()}
 }

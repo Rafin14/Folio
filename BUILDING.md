@@ -63,6 +63,10 @@ Google Drive Backup requires a configured Google OAuth client. Building without 
 
 Run `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug` for the build, JVM tests and lint. With an emulator or Android device connected, run `:app:connectedDebugAndroidTest` for device tests. Run device tests on a disposable emulator or test profile because the tests modify app data.
 
+## Android App Bundle
+
+Run `./gradlew :app:bundleRelease` with release signing configured. Bundle builds leave ABI splitting to bundletool. For a separate test installation, add `-Pfolio.playSideBySide=true` to use `dev.folio.scanner.play`. This creates a separate library and cannot update the standard app.
+
 ## Release signing
 
 Release builds require an existing private keystore and a Git-ignored `keystore.properties` configuration. They do not fall back to debug signing. Reuse your signing certificate for app updates and register it with Google if you enable Drive integration. See [Release signing](docs/RELEASE_SIGNING.md).

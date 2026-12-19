@@ -54,7 +54,14 @@ internal class AnalysisConnection(private val context:Context,private val progre
         if(ready.isCompleted && !ready.isCancelled) {
             val target=runCatching {ready.getCompleted()}.getOrNull()
             if(target!=null) {
-                try {target.send(Message.obtain(null,2).apply {replyTo=replies});stopped.await()}
+                try {
+                    target.send(Message.obtain(null,2).apply {replyTo=replies})
+                    if (withTimeoutOrNull(15000) { stopped.await() } == null &&
+                        target.binder.isBinderAlive && processId>0 && processId!=android.os.Process.myPid()) {
+                        android.os.Process.killProcess(processId)
+                        withTimeoutOrNull(5000) { stopped.await() }
+                    }
+                }
                 catch(_:RemoteException) { /* A dead binder has no live native operation. */ }
             }
         }

@@ -1,5 +1,23 @@
 # Folio release notes
 
+## [2.2.12](https://github.com/Rafin14/Folio/releases/tag/v2.2.12)
+
+### Split and build PDFs
+
+- Split a PDF into individual pages, groups of a fixed size or custom ranges. Preview the filenames and pages in each file before saving. If an export stops partway through, you can resume it.
+- Combine scans from Folio with photos and PDFs from your device. Reorder pages, move a page to a specific position, remove pages or undo a change. Save the finished PDF to Folio or your device.
+
+### Work with text, tables and figures
+
+- OCR PDF, Extract Images and Figures, and PDF to Word now open the source picker directly over the workspace. Cancel to stay where you were.
+- Preview a recognized table and copy it as TSV for a spreadsheet or Markdown for an editor. CSV, plain text, HTML and JSON are also available. Use HTML or JSON to preserve recognized merged cells. If Folio can’t identify the grid, you can still copy the region as text.
+- Figure extraction now distinguishes embedded images from rendered crops and full-page scans. For cropped or covered images, Folio uses the visible page content.
+- Layout analysis reuses the open PDF across pages and releases more working memory between operations.
+
+### Installation
+
+[Download the universal APK](https://github.com/Rafin14/Folio/releases/download/v2.2.12/Folio-2.2.12-universal.apk) (about 500 MB) for Android 8.0 or later. You can install it directly over the GitHub 2.2.11 release.
+
 ## [2.2.11](https://github.com/Rafin14/Folio/releases/tag/v2.2.11)
 
 ### Library and search

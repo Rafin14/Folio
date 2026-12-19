@@ -56,11 +56,13 @@ android {
     namespace = "dev.folio.scanner"
     compileSdk = 37
     defaultConfig {
-        applicationId = "dev.folio.scanner"
+        // An opt-in install for testing migration. Keep the standard package by default.
+        applicationId = if (providers.gradleProperty("folio.playSideBySide").orNull=="true")
+            "dev.folio.scanner.play" else "dev.folio.scanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "2.2.11"
+        versionCode = 16
+        versionName = "2.2.12"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
         val webClient = local.getProperty("folio.google.webClientId", "").trim()
@@ -74,7 +76,10 @@ android {
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
     splits {
         abi {
-            isEnable = true
+            // Bundletool splits the single base module at install time. APK splits here
+            // produce multiple shrunk resource tables and prevent bundle assembly.
+            isEnable = providers.gradleProperty("folio.playBundle").orNull != "true" &&
+                gradle.startParameter.taskNames.none { it.substringAfterLast(':').startsWith("bundle", ignoreCase=true) }
             reset()
             if (providers.gradleProperty("folio.releaseArmOnly").orNull == "true") {
                 include("armeabi-v7a", "arm64-v8a")

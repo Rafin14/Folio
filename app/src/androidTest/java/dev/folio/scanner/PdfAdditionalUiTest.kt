@@ -8,7 +8,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.*
 import dagger.hilt.android.EntryPointAccessors
-import dev.folio.scanner.pdf.PdfWorkerDependencies
+import dev.folio.scanner.pdf.*
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -42,6 +42,7 @@ class PdfAdditionalUiTest {
             compose.onNodeWithText("PDF workspace").performClick()
             compose.onNode(hasScrollAction()).performScrollToNode(hasText("Generate PDF",substring=false))
             compose.onNodeWithText("Generate PDF").performClick()
+            compose.onNodeWithText("Folio Documents",substring=false).performClick()
             compose.waitUntil(20000) { compose.onAllNodesWithContentDescription("Open Folio document $titleA").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("Open Folio document $titleA").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Choose Folio Page 3").performScrollTo().performClick()
@@ -57,8 +58,8 @@ class PdfAdditionalUiTest {
             inst.uiAutomation.takeScreenshot().let { bitmap -> File(inst.targetContext.cacheDir,"pdf-additional-chooser.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle() }
             compose.onNodeWithText("Continue",substring=false).performClick(); waitText("Output filename")
             session=utility.pending().single { it !in pending }
-            val images=utility.session(session).getJSONArray("images"); assertEquals(4,images.length())
-            listOf(Color.RED,Color.BLUE,Color.YELLOW,Color.CYAN).forEachIndexed { index,color -> val image=BitmapFactory.decodeFile(images.getString(index)); try { val pixel=image.getPixel(image.width/2,image.height/2); assertTrue(kotlin.math.abs(Color.red(pixel)-Color.red(color))<10); assertTrue(kotlin.math.abs(Color.green(pixel)-Color.green(color))<10); assertTrue(kotlin.math.abs(Color.blue(pixel)-Color.blue(color))<10) } finally { image.recycle() } }
+            val rows=utility.session(session).composition(); assertEquals(4,rows.size)
+            listOf(Color.RED,Color.BLUE,Color.YELLOW,Color.CYAN).forEachIndexed { index,color -> val image=runBlocking {utility.compositionThumbnail(session,rows[index])}; try { val pixel=image.getPixel(image.width/2,image.height/2); assertTrue(kotlin.math.abs(Color.red(pixel)-Color.red(color))<10); assertTrue(kotlin.math.abs(Color.green(pixel)-Color.green(color))<10); assertTrue(kotlin.math.abs(Color.blue(pixel)-Color.blue(color))<10) } finally { image.recycle() } }
             assertEquals(before,runBlocking { repo.dao.allDocuments() }); assertEquals(ids,runBlocking { repo.dao.pages(a).map { it.id } }); assertEquals(bIds,runBlocking { repo.dao.pages(b).map { it.id } })
         } finally { runBlocking { if(session.isNotEmpty()) utility.discard(session); repo.purgeForTest(a); repo.purgeForTest(b) } }
     }
@@ -107,7 +108,7 @@ class PdfAdditionalUiTest {
             assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),15000)); device.waitForIdle()
             device.findObject(By.desc("Show roots"))?.click(); device.waitForIdle(); device.wait(Until.hasObject(By.text("Folio test files")),10000); device.findObject(By.text("Folio test files")).click(); device.waitForIdle()
             device.wait(Until.hasObject(By.text(label)),10000); device.findObject(By.text(label)).click(); device.waitForIdle(); device.wait(Until.hasObject(By.text(name)),10000); device.findObject(By.text(name)).click()
-            waitText("Open selected PDF"); waitEnabled("Open"); compose.onNodeWithText("Open",substring=false).performClick()
+            waitText("Add PDF")
         }
         try {
             val a=pdf("Merge A.pdf",1); val b=pdf("Merge B.pdf",2); val before=runBlocking { repo.dao.allDocuments() }; val pending=utility.pending().toSet()

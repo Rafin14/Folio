@@ -64,9 +64,7 @@ import java.io.File
     var diagnostics by remember {mutableStateOf(false)}
     var discard by remember {mutableStateOf(false)}
     var session by rememberSaveable {mutableStateOf(initialSession)}
-    var source by rememberSaveable {mutableStateOf(initialSession.isEmpty())}
-    var managed by rememberSaveable {mutableStateOf(false)}
-    var input by rememberSaveable {mutableStateOf("")};var password by remember {mutableStateOf("")}
+    val tableExport=rememberTableExport(model,session)
     var pageIndex by rememberSaveable {mutableIntStateOf(0)}
     var textTab by rememberSaveable {mutableStateOf(false)};var fullscreen by rememberSaveable {mutableStateOf(false)}
     val compact=with(androidx.compose.ui.platform.LocalDensity.current) {androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp()}<480.dp
@@ -103,11 +101,11 @@ import java.io.File
     }
     val activeMatch=matches.getOrNull(matchIndex.coerceAtMost((matches.size-1).coerceAtLeast(0)))
     LaunchedEffect(activeMatch) {activeMatch?.let {pageIndex=it.page;selected=null}}
-    val page by produceState<AnalysisPage?>(null,session,pageIndex,jobs) {
-        value=if(session.isEmpty()) null else withContext(Dispatchers.IO) {runCatching {AnalysisPage.parse(JSONObject(ocrResultFile(utility.folder(session,create=false),pageIndex).readText()))}.getOrNull()}
+    val page by produceState<AnalysisPage?>(null,session,pageIndex,jobs,tool) {
+        value=if(session.isEmpty()) null else withContext(Dispatchers.IO) {runCatching {AnalysisPage.parse(JSONObject((if(tool=="ocr") ocrResultFile(utility.folder(session,false),pageIndex) else File(utility.folder(session,false),"analysis-$pageIndex.json")).readText()))}.getOrNull()}
     }
     // Animated/lazy content can outlive this composition while the next page loads.
-    val displayedPage=page
+    val displayedPage=page?.takeIf { it.index==pageIndex }
     val pageMatches=matches.filter {it.page==displayedPage?.index}
     val focusedHits=activeMatch?.takeIf {it.page==displayedPage?.index}?.hits.orEmpty()
     LaunchedEffect(displayedPage,activeMatch,textTab,fullscreen) {val index=displayedPage?.regions?.filter {it.text.isNotBlank()}?.sortedBy {it.order}?.indexOfFirst {it.id==focusedHits.firstOrNull()?.region} ?: -1;if(index>=0 && (textTab || fullscreen)) textScroll.animateScrollToItem(index)}
@@ -120,8 +118,6 @@ import java.io.File
     LaunchedEffect(session,info?.optString("ocrMode")) {ocrMode=runCatching {OcrMode.valueOf(info?.optString("ocrMode",OcrMode.LAYOUT_AWARE.name) ?: OcrMode.LAYOUT_AWARE.name)}.getOrDefault(OcrMode.LAYOUT_AWARE)}
     val exportRequest by produceState<JSONObject?>(null,session,exports) {value=withContext(Dispatchers.IO) {runCatching {JSONObject(File(utility.folder(session,create=false),"analysis-export.json").readText())}.getOrNull()}}
     val currentExport=exports.firstOrNull {it.id.toString()==exportRequest?.optString("work")}
-    fun start(id:String) {session=id;pageIndex=0;utility.save(id,utility.session(id).put("kind","analysis").put("analysisTool",tool));if(tool=="ocr") utility.analyze(id,mode=ocrMode,replaceOcr=true) else utility.analyze(id,mode=OcrMode.LAYOUT_AWARE)}
-    val picker=rememberLauncherForActivityResult(PdfInputPicker()) {uris ->uris.firstOrNull()?.let {input=it.toString()}}
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {uri ->if(uri!=null) model.run {withContext(Dispatchers.IO) {utility.exportAnalysis(session,uri,"text")}}}
     fun copy(text:String) {if(text.length>200000) {model.error.value="Too much text for the clipboard. Export a TXT file instead.";return};context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Folio PDF text",text))}
     fun close() {if(searchOpen) {searchOpen=false;query=""} else if(fullscreen) fullscreen=false else if(session.isNotEmpty()) discard=true else back()}
@@ -144,7 +140,25 @@ import java.io.File
             FolioOverflowButton("Analysis tools", { toolsMenu = true })
             FolioOverflowMenu(toolsMenu,{toolsMenu=false},screenTitle) {
 
-                listOf("OCR PDF" to "ocr","Images and figures" to "figures","PDF to Word" to "word").forEach {(label,key) ->FolioMenuItem(label=label,enabled=active==null && exportActive==null,onClick={tool=key;fullscreen=false;toolsMenu=false;model.run {withContext(Dispatchers.IO) {utility.save(session,utility.session(session).put("analysisTool",key));if(key!="ocr") utility.analyze(session,mode=OcrMode.LAYOUT_AWARE)}}})}
+                listOf("OCR PDF" to "ocr","Images and figures" to "figures","PDF to Word" to "word").forEach {(label,key) ->FolioMenuItem(label=label,enabled=active==null && exportActive==null,onClick={tool=key;selected=null;query="";searchOpen=false;fullscreen=false;toolsMenu=false;model.run {withContext(Dispatchers.IO) {utility.save(session,utility.session(session).put("analysisTool",key));if(key!="ocr") utility.analyze(session,mode=OcrMode.LAYOUT_AWARE)}}})}
+                if (compact && tool=="ocr") {
+
+                    FolioMenuItem(label="Copy all text",enabled=ready,onClick={
+                        toolsMenu=false
+                        model.run {
+                            val text=withContext(Dispatchers.IO) {
+                                buildString {
+                                    repeat(count) { i ->
+                                        append(AnalysisPage.parse(JSONObject(ocrResultFile(utility.folder(session,false),i).readText())).text)
+                                        append("\n\n")
+                                        require(length<=200000) {"Too much text for the clipboard. Export TXT instead."}
+                                    }
+                                }
+                            }
+                            copy(text)
+                        }
+                    })
+                }
                 if(dev.folio.scanner.BuildConfig.DEBUG) FolioMenuItem(label="Execution details",onClick={toolsMenu=false;diagnostics=true})
                 FolioMenuItem(label="Discard analysis session",enabled=active==null && exportActive==null,onClick={toolsMenu=false;discard=true})
             }
@@ -162,14 +176,10 @@ import java.io.File
                     IconButton(onClick={focusManager.clearFocus();matchIndex=nextTextMatch(matchIndex,1,matches.size)},enabled=matches.isNotEmpty()) {Icon(Icons.Outlined.ChevronRight,"Next PDF match")}
                 }
             }
-            if(session.isEmpty()) Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                Text(when(tool) {"figures"->"Keep the complete figure";"word"->"Make your PDF editable";else->"Read your PDF offline"},style=MaterialTheme.typography.headlineSmall)
-                Text(when(tool) {"figures"->"Original images where possible, vector PDF for self-contained vector figures, high-resolution PNG for composite regions.";"word"->"Native text and on-device OCR become editable paragraphs, tables and figures in a Word document.";else->"Native PDF text is preserved. Scanned regions use document layout and on-device OCR."},color=MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick={source=true}) {Text("Choose PDF")}
-            } else {
+            if(session.isNotEmpty()) {
                 if(active!=null || exportActive!=null) {
                     val job=active ?: exportActive!!
-                    Text(job.progress.getString("stage") ?: "Exporting…",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
+                    Text(job.progress.getString("stage") ?: if(active!=null) "Preparing analysis…" else "Exporting…",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
                     val total=job.progress.getInt("total",0)
                     if(total>0) Text("${job.progress.getInt("done",0)} of $total",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.labelSmall)
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
@@ -180,7 +190,7 @@ import java.io.File
                     Text(failure.outputData.getString("error") ?: "Analysis interrupted. Completed pages are retained.",Modifier.weight(1f),color=MaterialTheme.colorScheme.error)
                     TextButton(onClick={utility.analyze(session,true)}) {Text("Retry CPU")}
                 }
-                if(active==null && !ready && failure==null) TextButton(onClick={utility.analyze(session,true)}) {Text("Resume analysis")}
+                if(active==null && !ready && failure==null && jobs.any { it.state.isFinished }) TextButton(onClick={utility.analyze(session,true)}) {Text("Resume analysis")}
                 if(exportRequest?.optString("state")=="complete" && exportActive==null) {
                     Text("Export verified in device storage",Modifier.padding(horizontal=16.dp),color=MaterialTheme.colorScheme.primary)
                     if(exportRequest?.optString("type")=="word") Text("${exportRequest!!.optInt("paragraphs")} paragraphs · ${exportRequest!!.optInt("tables")} tables · ${exportRequest!!.optInt("figuresCount")} figures",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
@@ -190,8 +200,9 @@ import java.io.File
                     TextButton(onClick={model.run {withContext(Dispatchers.IO) {utility.retryAnalysisExport(session)}}}) {Text("Retry export")}
                 }
                 if(tool=="figures") FigureGallery(model,session,count,ready,exportActive!=null,Modifier.weight(1f)) else if(tool=="word") WordConversionPanel(model,session,count,title,ready,exportActive!=null,Modifier.weight(1f)) else {
-                if(!fullscreen && compact) Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                if(!fullscreen && compact && !searchOpen) Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick={ocrOptions=true}) {Text("OCR options")}
+                    TextButton(onClick={export.launch("$title.txt")},enabled=ready && exportActive==null) { Text("Export TXT") }
                     displayedPage?.let {Text("Page result: ${it.mode.label}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.weight(1f))}
                 }
                 if(!fullscreen && !compact) Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -215,7 +226,7 @@ import java.io.File
                     }} else AnalysisOverlay(File(utility.folder(session,create=false),"analysis-$pageIndex.jpg"),displayedPage,Modifier.fillMaxSize(),showBounds,pageMatches.flatMap {it.hits}.map {it.box},focusedHits.map {it.box}) {selected=it}
                     }
                 } else Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {Text(if(active==null) "Start or retry analysis to read this page." else "This page is being prepared…",Modifier.padding(24.dp))}
-                if(!fullscreen) FolioActionTray {
+                if(!fullscreen && !compact) FolioActionTray {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick={model.run {val text=withContext(Dispatchers.IO) {buildString {repeat(count) {i ->append(AnalysisPage.parse(JSONObject(ocrResultFile(utility.folder(session,create=false),i).readText())).text);append("\n\n");require(length<=200000) {"Too much text for the clipboard. Export TXT instead."}}}};copy(text)}},enabled=ready,modifier=Modifier.weight(1f)) {Text("Copy all text")}
                         Button(onClick={export.launch("$title.txt")},enabled=ready && exportActive==null,modifier=Modifier.weight(1f)) {Text("Export TXT")}
@@ -236,11 +247,9 @@ import java.io.File
     }
     if(discard) FolioDialog(onDismissRequest={discard=false},title={Text("Leave with unsaved changes?")},text={Text("Remove this temporary PDF copy and its analysis results. Your source PDF, Folio documents and exported files will remain unchanged.")},confirmButton={TextButton(colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick=leave@{if(leaving) return@leave;val id=session;leaving=true;model.run {try {utility.cancelAndDiscard(id);discard=false;session="";back()} finally {leaving=false}}},enabled=!busy) {Text(if(active!=null || exportActive!=null) "Discard and Leave" else "Discard Changes and Leave")}},dismissButton={TextButton(onClick={discard=false}) {Text(if(active!=null || exportActive!=null) "Continue Processing" else "Continue Editing")}})
     if(diagnostics) FolioDialog(onDismissRequest={diagnostics=false},title={Text("Execution details")},text={SelectionContainer {Text(page?.json()?.optString("diagnostics").orEmpty().ifBlank {"Execution details are available after a page is analyzed."},Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState()))}},confirmButton={TextButton(onClick={diagnostics=false}) {Text("Close")}})
-    if(source) PdfSourceDialog(screenTitle,{source=false;picker.launch(arrayOf("application/pdf"))},{source=false;managed=true},{source=false})
-    if(managed) ManagedPdfChooser(model,{managed=false}) {id ->model.run {val chosen=utility.openManaged(id);managed=false;start(chosen)}}
-    if(input.isNotEmpty()) FolioDialog(onDismissRequest={input="";password=""},title={Text("Open PDF")},text={OutlinedTextField(password,{password=it},label={Text("Owner password, if needed")},singleLine=true,visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())},confirmButton={Button(onClick={model.run {val chosen=utility.open("analysis",listOf(android.net.Uri.parse(input)),password);input="";password="";start(chosen)}},enabled=!busy) {Text("Open")}},dismissButton={TextButton(onClick={input="";password=""}) {Text("Cancel")}})
-    selected?.let {region ->FolioSheet(onDismissRequest={selected=null}) {Column(Modifier.fillMaxWidth().padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    selected?.let {region ->FolioSheet(onDismissRequest={selected=null}) {Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text(region.label.replace('_',' '),style=MaterialTheme.typography.titleMedium)
+        if (region.label=="table" && displayedPage!=null) TableActions(model,session,displayedPage,region,tableExport)
         SelectionContainer {Text(region.text.ifBlank {"No text in this region."},Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState()))}
         OutlinedButton(onClick={copy(region.text)},enabled=region.text.isNotBlank()) {Text("Copy region text")}
         Spacer(Modifier.navigationBarsPadding())

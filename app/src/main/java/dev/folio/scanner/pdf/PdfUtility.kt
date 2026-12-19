@@ -44,6 +44,8 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         return JSONObject(String(AtomicFile(File(context.filesDir,"pdf-utility/$id/session.json")).readFully()))
     }
     fun pending():List<String> = File(context.filesDir,"pdf-utility").listFiles().orEmpty().filter { File(it,"session.json").isFile }.map { it.name }.filter { session(it).optString("state")!="complete" }
+    internal fun parentFolderName(tree: Uri): String =
+        name(DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)))
     fun name(uri:Uri):String = context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) it.getString(0) else null } ?: "Document"
     fun grant(uri:Uri,write:Boolean=false) { runCatching { context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or if(write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0) } }
     suspend fun copy(uri:Uri,target:File)=withContext(Dispatchers.IO) {
@@ -104,8 +106,8 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         } finally { withContext(NonCancellable) { dir.deleteRecursively() } }
     }
     suspend fun openFolioInput(kind:String,documentId:String):String {
-        require(kind in listOf("split","merge","raster"))
-        return withFolioInput(documentId,pdfOnly=true) { open(kind,listOf(it)) }
+        require(kind in listOf("split","merge","raster","analysis"))
+        return withFolioInput(documentId,pdfOnly=kind!="analysis") { open(kind,listOf(it)) }
     }
     suspend fun addFolioMergeInput(id:String,documentId:String)=withFolioInput(documentId,pdfOnly=true) { addMergeInputs(id,listOf(it)) }
     suspend fun fromDocuments(ids:List<String>):String=fromPages(ids.flatMap { doc -> documents.dao.pages(doc).map { FolioPageChoice(doc,it.id) } })
@@ -122,6 +124,29 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
             id
         } catch(t:Throwable) { folder(id).deleteRecursively(); throw t }
     }
+    internal suspend fun saveComposition(id: String, title: String, progress: (Int,Int)->Unit): String =
+        processing.withLock { withContext(Dispatchers.IO) {
+            val draft = session(id)
+            val dir = folder(id,false)
+            val output = File(dir,"folio-generated.pdf")
+            val quality = draft.getString("quality")
+            val target = draft.optString("compositionTarget").takeIf {
+                it.isNotBlank() && draft.optString("savedTitle") == title && draft.optString("savedQuality") == quality
+            } ?: UUID.randomUUID().toString()
+            save(id,draft.put("compositionTarget",target).put("savedTitle",title).put("savedQuality",quality))
+            try {
+                if (documents.dao.document(target) == null) {
+                    val job = currentCoroutineContext()
+                    writeComposition(dir,draft,output,title,PdfQuality.valueOf(draft.getString("quality"))) { n,total ->
+                        job.ensureActive()
+                        progress(n,total*2)
+                    }
+                    documents.importPdf(output,title,engine,newDocumentId=target) { n,total -> progress(total+n,total*2) }
+                }
+                target
+            } finally { output.delete() }
+        } }
+
     suspend fun saveToFolio(id:String,title:String,overwrite:Boolean=false):String=processing.withLock { withContext(Dispatchers.IO) {
         val j=session(id); require(j.getString("kind")=="edit")
         val output=File(folder(id),"folio-output.pdf")
@@ -243,14 +268,27 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         val dir=folder(id,create=false); val file=File.createTempFile("view-",".pdf",dir)
         try { engine.editUtility(File(dir,"input-0"),listOf(if(includeAnnotations) page else page.copy(ink=emptyList(),notes=emptyList())),file,"Preview"); engine.render(file,1,dir,edge=edge) } finally { file.delete() }
     }
-    suspend fun enqueue(id:String,target:Uri,tree:Boolean,title:String,selection:String="")=withContext(Dispatchers.IO) { synchronized(this@PdfUtility) {
+    suspend fun enqueue(id:String,target:Uri,tree:Boolean,title:String,selection:String="",splitQuality:PdfQuality?=null)=withContext(Dispatchers.IO) { synchronized(this@PdfUtility) {
         requireActiveSession(id)
         require(work.getWorkInfosByTag("utility-$id").get().all { it.state.isFinished }) { "Export is already running." }
         grant(target,true)
         val request=OneTimeWorkRequestBuilder<PdfUtilityWorker>().setInputData(workDataOf("session" to id)).addTag("pdf-utility").addTag("utility-$id").build()
         val j=session(id)
-        if(j.has("destination") && j.getString("destination")!=target.toString()) {
-            // A new folder needs all outputs. Leave verified files at the old destination untouched.
+        val split = j.optString("kind") == "split"
+        val planChanged = if (split) {
+            val count = j.getJSONArray("counts").getInt(0)
+            val next = splitGroups(selection, count)
+            val changed = j.has("destination") && (splitGroups(j.optString("selection"), count) != next ||
+                (splitQuality != null && j.getString("quality") != splitQuality.name))
+            if (splitQuality != null) j.put("quality", splitQuality.name)
+            changed
+        } else if (j.optString("kind") == "raster") {
+            val count = j.getJSONArray("counts").getInt(0)
+            val next = pageSelection(selection, count)
+            j.has("destination") && pageSelection(j.optString("selection"), count) != next
+        } else false
+        if (planChanged || (j.has("destination") && j.getString("destination")!=target.toString())) {
+            // A new folder or page plan needs all outputs. Leave verified files at the old destination untouched.
             j.remove("outputFolder"); j.remove("outputs"); j.remove("completed")
         }
         j.put("destination",target.toString()).put("tree",tree).put("title",pdfFileStem(title)).put("selection",selection).put("state","pending").put("workId",request.id.toString())
@@ -318,7 +356,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
                     val files=List(j.getJSONArray("names").length()) { i -> val bitmap=pipeline.decode(File(dir,"input-$i")); try { File(dir,"image-$i.jpg").also { f -> f.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,95,it)) } } } finally { bitmap.recycle() } }
                     engine.generate(files,output,title,quality,progress=::report)
                 }
-                "generate" -> { val a=j.getJSONArray("images"); val l=j.getJSONArray("layouts"); engine.generate(List(a.length()) { File(a.getString(it)) },output,title,quality,progress=::report,layouts=List(l.length()) { val p=l.getJSONObject(it); PageLayout(p.getString("size"),p.getString("fit"),p.getDouble("width"),p.getDouble("height")) }) }
+                "generate" -> if (j.has("composition")) writeComposition(dir,j,output,title,quality,::report) else { val a=j.getJSONArray("images"); val l=j.getJSONArray("layouts"); engine.generate(List(a.length()) { File(a.getString(it)) },output,title,quality,progress=::report,layouts=List(l.length()) { val p=l.getJSONObject(it); PageLayout(p.getString("size"),p.getString("fit"),p.getDouble("width"),p.getDouble("height")) }) }
                 "edit" -> engine.editUtility(File(dir,"input-0"),pages(id),output,title,::report)
                 else -> error("Unknown PDF operation.")
             }

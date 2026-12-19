@@ -31,6 +31,9 @@ class FigureExtractionTest {
                 val mask=PdfStream(ByteArray(600*300) {128.toByte()}).apply {put(PdfName.Type,PdfName.XObject);put(PdfName.Subtype,PdfName.Image);put(PdfName.Width,PdfNumber(600));put(PdfName.Height,PdfNumber(300));put(PdfName.BitsPerComponent,PdfNumber(8));put(PdfName.ColorSpace,PdfName.DeviceGray)}
                 masked.pdfObject.put(PdfName.SMask,mask)
                 PdfCanvas(pdf.addNewPage()).addXObjectFittedIntoRectangle(masked,Rectangle(50f,500f,200f,100f))
+                val covered=PdfCanvas(pdf.addNewPage())
+                covered.addImageFittedIntoRectangle(ImageDataFactory.create(jpeg),Rectangle(50f,500f,200f,100f),false)
+                covered.rectangle(60.0,510.0,70.0,30.0).fill()
             }
             val original=input.readBytes()
             PdfiumDocument(input).use {pdf ->
@@ -45,6 +48,11 @@ class FigureExtractionTest {
                 assertEquals(FigureFormat.VECTOR,figureFormat(p1,region).first)
                 val vector=extractFigure(pdf,p1,figure,folder);assertEquals(FigureFormat.VECTOR,vector.format)
                 PdfiumDocument(vector.file).use {out ->assertTrue(out.text(0).contains("Figure label"));assertFalse(out.text(0).contains("Unrelated"));assertTrue(out.size(0).all {it>10 && it<300});out.render(0,800).recycle()}
+                val covered=page(3)
+                val safe=reconcileFigures(covered,includeOriginals=true).single()
+                assertEquals(FigureFormat.PNG,safe.format)
+                assertEquals(FigureFormat.PNG,extractFigure(pdf,covered,safe.copy(format=FigureFormat.JPEG,objectIndex=0),folder).format)
+                assertEquals(FigureFormat.PNG,figureFormat(p0,figures.single().box.copy(right=figures.single().box.right-1f)).first)
                 val maskedPage=page(2);val maskedFigure=reconcileFigures(maskedPage).single()
                 assertEquals("A soft mask must be preserved through rendering",FigureFormat.PNG,maskedFigure.format)
                 assertEquals(FigureFormat.PNG,extractFigure(pdf,maskedPage,maskedFigure,folder).format)

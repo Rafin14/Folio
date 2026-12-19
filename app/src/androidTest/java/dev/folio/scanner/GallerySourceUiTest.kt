@@ -169,17 +169,21 @@ class GallerySourceUiTest {
                     compose.waitUntil(30000) {utility.session(id).getJSONArray("order").length()==2}
                     assertEquals(2,utility.session(id).getJSONArray("counts").getInt(1));capture("merge-pdf-sources")
                 }
-                compose.onNodeWithText("Discard operation").performScrollTo().performClick();waitText("Discard Changes and Leave")
+                waitDescription("PDF operation menu")
+                compose.onNodeWithContentDescription("PDF operation menu").performClick()
+                waitText("Discard operation")
+                compose.onAllNodesWithText("Discard operation").onLast().performClick();waitText("Discard Changes and Leave")
                 compose.onNodeWithText("Discard Changes and Leave").performClick();compose.waitUntil(20000) {!utility.folder(id,create=false).exists()};waitText("Split PDF")
             }
             compose.onNodeWithText("Edit PDF",substring=false).performScrollTo().performClick();compose.onNodeWithText("Folio Documents").performClick();waitDescription("Open Folio document Source PDF")
             compose.onNodeWithText("Folio PDFs").assertIsDisplayed();compose.onNodeWithContentDescription("Open Folio document Source scan").assertDoesNotExist();capture("edit-folio-picker")
             compose.onNodeWithContentDescription("Close Folio selection").performClick()
             compose.onNodeWithText("Generate PDF",substring=false).performScrollTo().performClick()
+            compose.onNodeWithText("Folio Documents",substring=false).performClick()
             waitDescription("Open Folio document Source PDF")
-            compose.onNodeWithContentDescription("Open Folio document Source scan").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Open Folio document Source scan").assertExists()
             compose.onNodeWithContentDescription("Select whole document Source PDF").performClick()
-            compose.onNodeWithText("2 pages selected").assertIsDisplayed();capture("generate-pdf-only")
+            compose.onNodeWithText("2 pages selected").assertIsDisplayed();capture("generate-mixed")
             compose.onNodeWithContentDescription("Close Folio selection").performClick()
             assertEquals(2,runBlocking {repo.dao.pages(pdf).size});assertEquals(1,runBlocking {repo.dao.pages(scan).size})
         } finally {runBlocking {sessions.forEach {utility.discard(it)};repo.purgeForTest(pdf);repo.purgeForTest(scan)};source.delete()}

@@ -37,7 +37,14 @@ class PdfWorkspaceUiTest {
     private fun openSession(id:String) {
         compose.activityRule.scenario.onActivity {activity ->
             val model=androidx.lifecycle.ViewModelProvider(activity)[dev.folio.scanner.ui.LibraryViewModel::class.java]
-            activity.setContent {dev.folio.scanner.ui.FolioTheme("System") {dev.folio.scanner.ui.PdfWorkspace(null,model,{}, {},initialSession=id)}}
+            activity.setContent {
+                val session=androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(id) }
+                dev.folio.scanner.ui.FolioTheme("System") {
+                    androidx.compose.runtime.key(session.value) {
+                        dev.folio.scanner.ui.PdfWorkspace(null,model,{session.value=""}, {},initialSession=session.value)
+                    }
+                }
+            }
         }
         compose.waitUntil(15000) {
             compose.onAllNodesWithContentDescription("Open PDF page 1").fetchSemanticsNodes().isNotEmpty() ||
@@ -60,6 +67,8 @@ class PdfWorkspaceUiTest {
             compose.onNodeWithText("Rotate",substring=false).performScrollTo().performClick()
             val pages=utility.pages(id)
             compose.onNodeWithContentDescription("Close PDF editor").performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithContentDescription("PDF page gallery").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Back",substring=false).performClick()
             compose.waitUntil(10000) { compose.onAllNodesWithText("Leave with unsaved changes?").fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty() }
             val dialog=compose.onNode(isRoot() and hasAnyDescendant(hasText("Leave with unsaved changes?"))).getUnclippedBoundsInRoot()
             var previousBottom=compose.onNodeWithText("Leave with unsaved changes?").getUnclippedBoundsInRoot().bottom
@@ -76,6 +85,8 @@ class PdfWorkspaceUiTest {
                 File(context.cacheDir,"pdf-unsaved-dialog.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) }; image.recycle()
             }
             compose.onNodeWithText("Continue Editing",substring=false).performClick()
+            compose.onNodeWithContentDescription("PDF page gallery").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Open PDF page 1").performClick()
             compose.onNodeWithContentDescription("Close PDF editor").assertIsDisplayed()
             assertEquals(pages,utility.pages(id))
         } finally { runBlocking { utility.discard(id) }; source.delete() }
@@ -165,6 +176,7 @@ class PdfWorkspaceUiTest {
                     File(context.cacheDir,"workspace-$mode-tools.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) }; image.recycle()
                 }
                 compose.onNodeWithText("Generate PDF").performClick()
+                compose.onNodeWithText("Folio Documents",substring=false).performClick()
                 compose.onNodeWithContentDescription("Close Folio selection").assertIsDisplayed()
                 compose.waitForIdle(); Thread.sleep(350)
                 InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot().let { image ->
@@ -302,9 +314,13 @@ class PdfWorkspaceUiTest {
             compose.onNodeWithText("Use page").performClick()
             compose.waitUntil(30000) { compose.onAllNodesWithText("3 of 3").fetchSemanticsNodes().isNotEmpty() && utility.pages(id)[2].replacement.isNotEmpty() }
             assertEquals(preserved,utility.pages(id).take(2)); assertEquals(before,runBlocking { utility.documents.dao.allDocuments() }); assertEquals(originalPages,runBlocking { utility.documents.dao.pages(doc) }); assertArrayEquals(sourceBytes,source.readBytes())
-            compose.onNodeWithContentDescription("Close PDF editor").performClick(); compose.onNodeWithText("Discard Changes and Leave").performClick()
+            compose.onNodeWithContentDescription("Close PDF editor").performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithContentDescription("PDF page gallery").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Back",substring=false).performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithText("Discard Changes and Leave").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Discard Changes and Leave").performClick()
+            compose.waitUntil(15000) { !utility.folder(id,false).exists() }
         } finally { externalImage?.let { context.contentResolver.delete(it,null,null) }; runBlocking { utility.discard(id); utility.documents.purgeForTest(doc) }; source.delete() }
     }
 
 }
-

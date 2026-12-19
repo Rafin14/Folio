@@ -58,7 +58,7 @@ class PdfImagePickerUiTest {
             assertNotNull("Confirm photo selection",add); add!!.click()
             compose.waitUntil(15000) { compose.onAllNodesWithText("Output filename").fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty() }
             compose.onNodeWithText("Output filename").performTextReplacement(title)
-            compose.onNodeWithText("Choose destination and export").performClick()
+            compose.onNodeWithText("Save to device").performScrollTo().performClick()
             assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),15000))
             device.waitForIdle()
             val chosenFolder=device.wait(Until.findObject(By.text(folderName)),10000)

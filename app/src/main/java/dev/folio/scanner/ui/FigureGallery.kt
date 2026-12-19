@@ -35,7 +35,7 @@ import kotlin.math.*
     val utility=model.utility;var revision by remember {mutableIntStateOf(0)}
     val figures by produceState(emptyList<Figure>(),session,count,ready,revision) {value=withContext(Dispatchers.IO) {
         val edits=runCatching {JSONObject(File(utility.folder(session,create=false),"figure-bounds.json").readText())}.getOrDefault(JSONObject())
-        (0 until count).flatMap {i ->runCatching {val page=AnalysisPage.parse(JSONObject(File(utility.folder(session,create=false),"analysis-$i.json").readText()));reconcileFigures(page).map {figure ->
+        (0 until count).flatMap {i ->runCatching {val page=AnalysisPage.parse(JSONObject(File(utility.folder(session,create=false),"analysis-$i.json").readText()));reconcileFigures(page,includeOriginals=true).map {figure ->
             if(edits.has(figure.id)) {val box=boxFrom(edits.getJSONArray(figure.id));val format=figureFormat(page,box);figure.copy(box=box,format=format.first,objectIndex=format.second)} else figure
         }}.getOrDefault(emptyList())}
     }}
@@ -57,7 +57,7 @@ import kotlin.math.*
                 Surface(shape=MaterialTheme.shapes.medium,color=if(checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,border=BorderStroke(if(checked) 2.dp else 1.dp,if(checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
                     Column {
                         FigureThumbnail(File(utility.folder(session,create=false),"analysis-${figure.page}.jpg"),figure,Modifier.fillMaxWidth().height(150.dp).clickable {preview=figure})
-                        Row(Modifier.fillMaxWidth().clickable {selected=if(checked) selected-figure.id else selected+figure.id}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clickable(enabled=!exporting) {selected=if(checked) selected-figure.id else selected+figure.id}.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                             Checkbox(checked,{selected=if(it) selected+figure.id else selected-figure.id},enabled=!exporting)
                             Column(Modifier.weight(1f)) {Text("Page ${figure.page+1}",style=MaterialTheme.typography.labelLarge);Text(figure.label.replace('_',' '),style=MaterialTheme.typography.bodySmall);Text(figure.format.label,style=MaterialTheme.typography.labelSmall)}
                         }
