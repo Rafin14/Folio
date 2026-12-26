@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.SystemClock
+import android.util.Size
 import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.*
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -24,9 +25,11 @@ class CameraScanner(private val context: Context, private val pipeline: ImagePip
     @Volatile private var closed = false
     @Volatile private var generation = 0
     @Volatile var fps = 0.0; private set
-    fun bind(view: PreviewView, owner: LifecycleOwner, front: Boolean, boundary: (List<Corner>?, Float, Boolean) -> Unit, failure: (String) -> Unit) {
+    fun bind(view: PreviewView, owner: LifecycleOwner, front: Boolean,
+             preferredSize: Size?, resolutions: (List<Size>, Size?) -> Unit, boundary: (List<Corner>?, Float, Boolean) -> Unit, failure: (String) -> Unit) {
         val ticket = ++generation
         camera = null
+        capture = null
         // CameraX computes the common crop from the measured preview, including display rotation.
         view.doOnLayout {
             if (closed || generation != ticket) return@doOnLayout
@@ -38,7 +41,17 @@ class CameraScanner(private val context: Context, private val pipeline: ImagePip
                     provider.unbindAll()
                     val rotation = view.display?.rotation ?: android.view.Surface.ROTATION_0
                     val preview = Preview.Builder().setTargetRotation(rotation).build().also { it.setSurfaceProvider(view.surfaceProvider) }
-                    val capture = ImageCapture.Builder().setTargetRotation(rotation).setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build().also { this.capture = it }
+                    // Request the largest compatible still without raising the cost of live detection.
+                    var choices = emptyList<Size>()
+                    val stills = ResolutionSelector.Builder()
+                        .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                        .setResolutionFilter { supported, _ ->
+                            // Preserve fallback combinations if the lens cannot run this size with analysis.
+                            choices = supported.distinct().sortedByDescending { it.width.toLong() * it.height }
+                            choices.sortedByDescending { it == preferredSize }
+                        }
+                        .build()
                     val analysis = ImageAnalysis.Builder().setTargetRotation(rotation).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(android.util.Size(1280,960),ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
                     val smoother = CornerSmoother()
@@ -78,9 +91,24 @@ class CameraScanner(private val context: Context, private val pipeline: ImagePip
                             bitmap?.recycle(); image.close()
                         }
                     }
-                    val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(capture).addUseCase(analysis)
-                        .setViewPort(requireNotNull(view.viewPort) { "Preview must be measured before camera binding." }).build()
-                    camera = provider.bindToLifecycle(owner,if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,group)
+                    val viewport = requireNotNull(view.viewPort) { "Preview must be measured before camera binding." }
+                    val lens = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                    fun bindCapture(builder: ImageCapture.Builder) {
+                        val still = builder.setTargetRotation(rotation)
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
+                        val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(still)
+                            .addUseCase(analysis).setViewPort(viewport).build()
+                        camera = provider.bindToLifecycle(owner, lens, group)
+                        capture = still
+                        resolutions(choices, still.resolutionInfo?.resolution)
+                    }
+                    try {
+                        bindCapture(ImageCapture.Builder().setResolutionSelector(stills))
+                    } catch (_: IllegalArgumentException) {
+                        // Some devices cannot stream the high-resolution combination with preview + analysis.
+                        provider.unbindAll()
+                        bindCapture(ImageCapture.Builder())
+                    }
                 } catch (error: Exception) { android.util.Log.e("Folio camera","Binding failed",error); failure("Camera unavailable. Try the other camera or import photos.") }
             },main)
         }

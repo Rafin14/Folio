@@ -8,9 +8,9 @@
 
 </div>
 
-## [Folio 2.2.12](https://github.com/Rafin14/Folio/releases/tag/v2.2.12)
+## [Folio 2.2.13](https://github.com/Rafin14/Folio/releases/tag/v2.2.13)
 
-Preview a split before saving, combine scans with photos and PDF pages, or copy a recognized table straight into a spreadsheet. [See what changed and how to update](CHANGELOG.md).
+Match the size of a scan to any page, choose a camera resolution and swipe between pages while editing. The GitHub edition can now check for updates on startup. [See what changed and how to update](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 

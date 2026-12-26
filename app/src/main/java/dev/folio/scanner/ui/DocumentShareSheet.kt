@@ -13,9 +13,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Image
@@ -70,19 +73,45 @@ internal suspend fun exportImages(context: Context, files: List<File>, names: Li
     }
 }
 
+// Keep the sheet underneath Android's chooser. Removing it during launch flashes the gallery.
 @Composable
-internal fun DocumentShareSheet(doc: Document, pages: List<Page>, model: LibraryViewModel, pageOnly: Boolean = false, dismiss: () -> Unit) {
+internal fun rememberShareChooser(sheet: SheetState, dismiss: () -> Unit): (Intent) -> Unit {
+    val scope = rememberCoroutineScope()
+    val close by rememberUpdatedState(dismiss)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        scope.launch {
+            sheet.hide()
+            if (!sheet.isVisible) close()
+        }
+    }
+    return { launcher.launch(it) }
+}
+
+@Composable
+internal fun DocumentShareSheet(doc: Document, initialPages: List<Page>, model: LibraryViewModel, pageOnly: Boolean = false, dismiss: () -> Unit) {
     val context = LocalContext.current
     val busy by model.busy.collectAsStateWithLifecycle()
     val jobs by remember(doc.id) { model.pdfs.jobs(doc.id) }.collectAsStateWithLifecycle(emptyList())
-    var allPages by remember { mutableStateOf<List<Page>?>(null) }
-    if(allPages!=null) { DocumentShareSheet(doc,allPages!!,model,dismiss=dismiss); return }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val chooser = rememberShareChooser(sheet, dismiss)
+    val focus = LocalFocusManager.current
+    var wholeDocument by rememberSaveable(doc.id) { mutableStateOf(false) }
+    val full = if (wholeDocument) {
+        remember(doc.id) { model.repository.dao.observePages(doc.id) }.collectAsStateWithLifecycle(null).value
+    } else null
+    val pages = full ?: initialPages
+    val pageOnlyMode = pageOnly && full == null
     var selected by rememberSaveable(doc.id) { mutableStateOf(pages.map { it.id }) }
     var initialized by rememberSaveable(doc.id) { mutableStateOf(pages.isNotEmpty()) }
-    LaunchedEffect(pages) {
-        if(!initialized && pages.isNotEmpty()) { selected=pages.map { it.id }; initialized=true }
-        else selected=selected.filter { id -> pages.any { it.id==id } }
+    val pageIds = remember(pages) { pages.map { it.id }.toSet() }
+    LaunchedEffect(pageIds, wholeDocument, full == null) {
+        if (wholeDocument && full == null) return@LaunchedEffect
+        if (!initialized && pageIds.isNotEmpty()) {
+            selected = pageIds.toList()
+            initialized = true
+        } else selected = selected.filter { it in pageIds }
     }
+    val checkedIds = remember(selected) { selected.toSet() }
     var quality by rememberSaveable { mutableStateOf(PdfQuality.BALANCED) }
     var password by remember { mutableStateOf("") }
     var imageJob by remember { mutableStateOf<Job?>(null) }
@@ -91,7 +120,15 @@ internal fun DocumentShareSheet(doc: Document, pages: List<Page>, model: Library
     var destination by rememberSaveable { mutableStateOf("") }
     val job = jobs.firstOrNull { "operation-$operation" in it.tags }
     val waiting = operation.isNotEmpty() && job?.state?.isFinished != true
-    fun generate(action: String) { model.preparePdf { mode = action; operation = model.pdfs.start(doc.id, "generate", doc.title, quality = quality, password=password, selectedPages=selected.toSet()) } }
+    var preparing by remember { mutableStateOf<Job?>(null) }
+    fun generate(action: String) {
+        focus.clearFocus()
+        preparing = model.run {
+            mode = action
+            operation = model.pdfs.start(doc.id, "generate", doc.title, quality = quality,
+                password = password, selectedPages = checkedIds)
+        }
+    }
     fun images(tree: Uri? = null) { imageJob=model.run {
         model.repository.cleanShareCache()
         val folder = File(context.cacheDir, "shared-images/${UUID.randomUUID()}")
@@ -99,10 +136,15 @@ internal fun DocumentShareSheet(doc: Document, pages: List<Page>, model: Library
         try {
             val files = model.repository.snapshotImages(doc.id, folder, selected.toSet())
             val title = doc.title.replace(Regex("[\\/:*?\"<>|]"), "_")
-            val names = pages.filter { it.id in selected }.map { "$title - ${it.label().replace(Regex("[\\/:*?\"<>|]"), "_")}.jpg" }
-            if (tree == null) { context.startActivity(Intent.createChooser(imageShareIntent(context, files, names), "Share document images")); shared = true }
-            else exportImages(context, files, names, tree)
-            dismiss()
+            val names = pages.filter { it.id in checkedIds }.map { "$title - ${it.label().replace(Regex("[\\/:*?\"<>|]"), "_")}.jpg" }
+            if (tree == null) {
+                val intent = withContext(Dispatchers.IO) { imageShareIntent(context, files, names) }
+                chooser(Intent.createChooser(intent, "Share document images"))
+                shared = true
+            } else {
+                exportImages(context, files, names, tree)
+                dismiss()
+            }
         } finally { if (!shared) withContext(NonCancellable + Dispatchers.IO) { folder.deleteRecursively() } }
     } }
     val exportPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
@@ -118,87 +160,126 @@ internal fun DocumentShareSheet(doc: Document, pages: List<Page>, model: Library
                 if (mode == "exporting") { operation = ""; dismiss() }
                 else {
                     val asset = model.pdfs.results(completed).single()
-                    if (mode == "share") { context.startActivity(Intent.createChooser(pdfShareIntent(context, asset), "Share document PDF")); operation = ""; dismiss() }
+                    if (mode == "share") {
+                        val intent = withContext(Dispatchers.IO) { pdfShareIntent(context, asset) }
+                        chooser(Intent.createChooser(intent, "Share document PDF"))
+                        mode = "sent"
+                        operation = ""
+                    }
                     else { mode = "exporting"; operation = model.pdfs.start(doc.id, "export", doc.title, listOf(asset.id), destination = destination) }
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) { android.util.Log.e("Folio sharing","PDF handoff failed",failure); model.error.value = "Could not share or export PDF. Open PDF workspace to retry."; operation = "" }
         }
     }
-    FolioSheet(onDismissRequest = { if (!busy) dismiss() }) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            ShareSheetHeading("Share or export", if(pageOnly) pages.firstOrNull()?.label() ?: doc.title else doc.title)
-            Crossfade(operation.isNotEmpty(), animationSpec = tween(160), label = "Share preparation") { preparing ->
-                if (preparing) {
-                    ShareSection("PDF", Icons.Outlined.PictureAsPdf) {
-                        Text(when (job?.state) {
-                            WorkInfo.State.FAILED -> "PDF operation failed. Retry in PDF workspace."
-                            WorkInfo.State.CANCELLED -> "PDF operation cancelled"
-                            else -> "Preparing PDF"
-                        })
-                        val done = job?.progress?.getInt("done", 0) ?: 0
-                        val total = job?.progress?.getInt("total", 0) ?: 0
-                        if (waiting) {
-                            if (total > 0) {
-                                LinearProgressIndicator(progress = { done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
-                                Text("$done of $total")
-                            } else LinearProgressIndicator(Modifier.fillMaxWidth())
-                            TextButton(onClick = { job?.let { model.pdfs.work.cancelWorkById(it.id) } }, enabled = job != null) { Text("Cancel PDF") }
-                        } else TextButton(onClick = { operation = "" }) { Text("Choose another action") }
-                    }
-                } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val canShare = !busy && selected.isNotEmpty() && operation.isEmpty()
-                    val passwordValid = password.isEmpty() || password.length in 4..64
-                    Text(if (selected.size == 1) "1 page selected" else "${selected.size} pages selected",
-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ShareSection("PDF", Icons.Outlined.PictureAsPdf) {
-                        Text("PDF quality", style = MaterialTheme.typography.labelLarge)
-                        ShareQualityChoices(quality) { quality = it }
-                        OutlinedTextField(
-                            password, { password = it }, label = { Text("PDF password (optional)") },
-                            leadingIcon = { Icon(Icons.Outlined.Lock, null, Modifier.size(18.dp)) },
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            singleLine = true, isError = !passwordValid, modifier = Modifier.fillMaxWidth(),
-                            supportingText = if (passwordValid) null else { { Text("Use 4–64 characters.") } }
-                        )
-                        ShareActions("Share as PDF", "Export PDF", canShare && passwordValid,
-                            share = { generate("share") }, export = { exportPdf.launch(doc.title + ".pdf") })
-                    }
-                    ShareSection("JPEG images", Icons.Outlined.Image) {
-                        ShareActions("Share as Images", "Export Images", canShare, share = { images() }, export = { exportTree.launch(null) })
-                        if (busy && imageJob?.isActive == true) TextButton(onClick = { imageJob?.cancel() }) {
-                            Text("Cancel image export")
-                        }
-                    }
-                    ShareSection("Pages", Icons.Outlined.PictureAsPdf) {
-                        pages.forEach { page ->
-                            val checked = page.id in selected
-                            val fill by animateColorAsState(
-                                if (checked) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .66f)
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                tween(160), label = "Share page selection"
-                            )
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .background(fill, MaterialTheme.shapes.medium)
-                                    .toggleable(checked, enabled = !busy, role = Role.Checkbox) {
-                                        selected = if (it) selected + page.id else selected - page.id
-                                    }.padding(8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked, onCheckedChange = null)
-                                PageThumbnail(page, model, "Share preview ${page.label()}", Modifier.size(32.dp, 42.dp))
-                                Text(page.label(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    val handedOff = mode == "sent"
+    val canEdit = !busy && !handedOff && operation.isEmpty() && initialized && (!wholeDocument || full != null)
+    val canShare = canEdit && selected.isNotEmpty()
+    val passwordValid = password.isEmpty() || password.length in 4..64
+    val density = LocalDensity.current
+    var controlsHeight by remember(density) { mutableIntStateOf(0) }
+    val starting = busy && preparing?.isActive == true
+    val scope = rememberCoroutineScope()
+    FolioSheet(onDismissRequest = {
+        preparing?.cancel()
+        imageJob?.cancel()
+        dismiss()
+    }, sheetState = sheet, gesturesEnabled = !busy) {
+        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                ShareSheetHeading("Share or export", if (pageOnlyMode) pages.firstOrNull()?.label() ?: doc.title else doc.title)
+                Text(if (selected.size == 1) "1 page selected" else "${selected.size} pages selected",
+                    modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            item {
+                ShareSection("PDF", Icons.Outlined.PictureAsPdf) {
+                    // Preserve the controls' footprint throughout preparation and handoff.
+                    Crossfade(starting || operation.isNotEmpty() || handedOff, animationSpec = tween(150), label = "Share preparation") { running ->
+                        if (running) {
+                            Column(Modifier.fillMaxWidth().heightIn(min = with(density) { controlsHeight.toDp() }),
+                                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+                                Text(when (job?.state) {
+                                    WorkInfo.State.FAILED -> "PDF operation failed. Retry in PDF workspace."
+                                    WorkInfo.State.CANCELLED -> "PDF operation cancelled"
+                                    else -> when (mode) {
+                                        "sent" -> "Opening share sheet…"
+                                        "exporting" -> "Exporting PDF"
+                                        else -> "Preparing PDF"
+                                    }
+                                })
+                                val done = job?.progress?.getInt("done", 0) ?: 0
+                                val total = job?.progress?.getInt("total", 0) ?: 0
+                                if (waiting || starting) {
+                                    if (total > 0) {
+                                        LinearProgressIndicator(progress = { done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+                                        Text("$done of $total")
+                                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    TextButton(onClick = {
+                                        if (starting) preparing?.cancel()
+                                        else job?.let { model.pdfs.work.cancelWorkById(it.id) }
+                                    }, enabled = starting || job != null) { Text("Cancel PDF") }
+                                } else if (job?.state == WorkInfo.State.FAILED || job?.state == WorkInfo.State.CANCELLED) {
+                                    TextButton(onClick = { operation = "" }) { Text("Choose another action") }
+                                }
                             }
+                        } else Column(Modifier.onSizeChanged { controlsHeight = it.height },
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("PDF quality", style = MaterialTheme.typography.labelLarge)
+                            ShareQualityChoices(quality) { quality = it }
+                            OutlinedTextField(
+                                password, { password = it }, label = { Text("PDF password (optional)") },
+                                leadingIcon = { Icon(Icons.Outlined.Lock, null, Modifier.size(18.dp)) },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                singleLine = true, isError = !passwordValid, modifier = Modifier.fillMaxWidth(),
+                                supportingText = if (passwordValid) null else { { Text("Use 4–64 characters.") } }
+                            )
+                            ShareActions("Share as PDF", "Export PDF", canShare && passwordValid,
+                                share = { generate("share") }, export = { exportPdf.launch(doc.title + ".pdf") })
                         }
                     }
                 }
             }
-            if(pageOnly && operation.isEmpty()) TextButton(onClick={ model.run { allPages=model.repository.dao.pages(doc.id) } },enabled=!busy) { Text("Share whole document") }
-            TextButton(onClick = dismiss, enabled = !busy) { Text("Close") }
+            item {
+                ShareSection("JPEG images", Icons.Outlined.Image) {
+                    if (busy && imageJob?.isActive == true) {
+                        TextButton(onClick = { imageJob?.cancel() }) { Text("Cancel preparation") }
+                    } else ShareActions("Share as Images", "Export Images", canShare,
+                        share = { images() }, export = { exportTree.launch(null) })
+                }
+            }
+            item { Text("Pages", style = MaterialTheme.typography.titleMedium) }
+            items(pages, key = { it.id }) { page ->
+                val checked = page.id in checkedIds
+                val fill by animateColorAsState(
+                    if (checked) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .66f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                    tween(160), label = "Share page selection"
+                )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(fill, MaterialTheme.shapes.medium)
+                        .toggleable(checked, enabled = canEdit, role = Role.Checkbox) {
+                            selected = if (it) selected + page.id else selected - page.id
+                        }.padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked, onCheckedChange = null)
+                    PageThumbnail(page, model, "Share preview ${page.label()}", Modifier.size(32.dp, 42.dp))
+                    Text(page.label(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (pageOnlyMode) item {
+                TextButton(onClick = {
+                    initialized = false
+                    wholeDocument = true
+                }, enabled = canEdit) { Text("Share whole document") }
+            }
+            item {
+                TextButton(onClick = { scope.launch { sheet.hide(); if (!sheet.isVisible) dismiss() } },
+                    enabled = !busy) { Text("Close") }
+            }
         }
     }
 }

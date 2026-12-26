@@ -273,10 +273,10 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
                             else if (failed) Text("Preview unavailable", style = MaterialTheme.typography.bodySmall)
                             if (matched) SearchMatchBadge(Modifier.align(Alignment.BottomCenter).padding(4.dp), compact = !grid)
                         }
-                        if(!grid) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});AdaptiveName(caption, Modifier.weight(1f).padding(horizontal = 8.dp), minimumSp = 12); PageMenu()}
+                        if(!grid) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});PageCaption(caption, Modifier.weight(1f).padding(horizontal = 8.dp), grid = false); PageMenu()}
                         }
                     }
-                    if(grid) Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});AdaptiveName(caption, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, minimumSp = 12,
+                    if(grid) Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(checked,{toggle(page.id)},enabled=!busy,modifier=Modifier.semantics {contentDescription="Select PDF page ${index+1}"});PageCaption(caption, Modifier.weight(1f), grid = true,
                         color = if (target == page.id) MaterialTheme.colorScheme.primary else LocalContentColor.current); PageMenu() }
                 }
             }

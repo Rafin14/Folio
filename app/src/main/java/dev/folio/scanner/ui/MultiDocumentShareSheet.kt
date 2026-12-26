@@ -22,6 +22,9 @@ import dev.folio.scanner.pdf.PdfQuality
 @Composable
 internal fun MultiDocumentShareSheet(documents:List<Document>,model:LibraryViewModel,dismiss:()->Unit) {
     val context=LocalContext.current
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val chooser = rememberShareChooser(sheet, dismiss)
+    var preparation by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var combined by rememberSaveable { mutableStateOf(false) }
     var title by rememberSaveable { mutableStateOf("Combined document") }
     var quality by rememberSaveable { mutableStateOf(PdfQuality.BALANCED) }
@@ -36,18 +39,19 @@ internal fun MultiDocumentShareSheet(documents:List<Document>,model:LibraryViewM
     val requested=operations.map { id -> observed.firstOrNull { "operation-$id" in it.tags } }
     val expected=if(combined) 1 else documents.size
     val busy by model.busy.collectAsStateWithLifecycle()
-    fun cancel() { requested.filterNotNull().filter { !it.state.isFinished }.forEach { model.pdfs.work.cancelWorkById(it.id) }; dismiss() }
+    fun cancel() { preparation?.cancel(); requested.filterNotNull().filter { !it.state.isFinished }.forEach { model.pdfs.work.cancelWorkById(it.id) }; dismiss() }
     LaunchedEffect(operations,observed,handoffAttempt) {
         if(operations.size!=expected || requested.any { it?.state!=WorkInfo.State.SUCCEEDED }) return@LaunchedEffect
         try {
             val assets=operations.flatMap { model.pdfs.results(it) }
             check(assets.size==expected)
-            context.startActivity(Intent.createChooser(pdfShareIntent(context,assets),"Share Folio documents"))
-            operations=emptyList(); dismiss()
+            val intent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { pdfShareIntent(context, assets) }
+            chooser(Intent.createChooser(intent, "Share Folio documents"))
+            operations=emptyList()
         } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
         catch(failure:Exception) { error="Could not open sharing. Retry sharing the prepared PDFs." }
     }
-    FolioSheet(onDismissRequest=::cancel) {
+    FolioSheet(onDismissRequest=::cancel, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             ShareSheetHeading("Share ${documents.size} documents", documents.joinToString(" → ") { it.title })
             if(operations.isEmpty()) {
@@ -72,15 +76,15 @@ internal fun MultiDocumentShareSheet(documents:List<Document>,model:LibraryViewM
                 }
                 requested.filterNotNull().filter { it.state==WorkInfo.State.FAILED || it.state==WorkInfo.State.CANCELLED }.forEach { work ->
                     Text("PDF preparation failed or was cancelled.")
-                    TextButton(onClick={ model.preparePdf { model.pdfs.retry(operations.first { "operation-$it" in work.tags }) } }) { Text("Retry PDF") }
+                    TextButton(onClick={ preparation = model.run { model.pdfs.retry(operations.first { "operation-$it" in work.tags }) } }) { Text("Retry PDF") }
                 }
             }
             if(error.isNotEmpty()) { Text(error,color=MaterialTheme.colorScheme.error); TextButton(onClick={ error=""; handoffAttempt++ }) { Text("Retry sharing") } }
             if(documents.any { it.pageCount==0 }) Text("Choose documents containing pages.",color=MaterialTheme.colorScheme.error)
-            if(operations.size<expected) Button(onClick={ model.preparePdf {
+            if(operations.size<expected) Button(onClick={ preparation = model.run {
                 if(combined) operations=listOf(model.pdfs.start(owner.id,"generate",title,quality=quality,sourceDocuments=documents.map { it.id }))
                 else documents.drop(operations.size).forEach { doc -> operations=operations+model.pdfs.start(doc.id,"generate",doc.title,quality=quality) }
-            } },enabled=!busy && documents.all { it.pageCount>0 } && (!combined || title.isNotBlank()),modifier=Modifier.fillMaxWidth()) { Text(if(operations.isEmpty()) "Prepare and share" else "Continue preparation") }
+            } },enabled=!busy && documents.all { it.pageCount>0 } && (!combined || title.isNotBlank()),modifier=Modifier.fillMaxWidth()) { Text(if (busy) "Preparing PDFs…" else if(operations.isEmpty()) "Prepare and share" else "Continue preparation") }
             TextButton(onClick=::cancel) { Text(if(operations.isEmpty()) "Cancel" else "Cancel preparation") }
         }
     }

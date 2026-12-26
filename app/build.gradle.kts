@@ -61,8 +61,8 @@ android {
             "dev.folio.scanner.play" else "dev.folio.scanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "2.2.12"
+        versionCode = 17
+        versionName = "2.2.13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
         val webClient = local.getProperty("folio.google.webClientId", "").trim()
@@ -73,6 +73,12 @@ android {
     androidResources { noCompress += "onnx" }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
+    // The Play package must use the Play Store for updates.
+    if (providers.gradleProperty("folio.playSideBySide").orNull != "true") {
+        listOf("debug", "release").forEach { variant ->
+            sourceSets.getByName(variant).manifest.srcFile("src/github/AndroidManifest.xml")
+        }
+    }
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
     splits {
         abi {

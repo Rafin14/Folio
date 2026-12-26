@@ -1,5 +1,7 @@
 # Privacy
 
+The GitHub edition contacts GitHub at startup to check for new releases. Turn off **Automatic update checks** in Settings to use manual checks only. GitHub receives normal request information including your IP address. Folio sends no library content or account details for these checks. Downloading an update requires your action. Android controls installation access and confirmation. The Google Play edition uses Play for updates.
+
 Folio stores saved PDFs, original/processed page images, thumbnails, library metadata and OCR text in app storage on the Android device. OCR and document detection use bundled models locally; no OCR service uploads document content. Folio contains no advertising or analytics SDK. Android OS app backup is disabled.
 
 Camera access is requested for scanning. Device file selection uses Android system pickers; sharing uses the Android Sharesheet, printing uses Android's print framework, and export uses a location chosen by the user. The destination provider, share recipient or print service can receive the selected content. Folio may keep temporary export/print files in app cache.

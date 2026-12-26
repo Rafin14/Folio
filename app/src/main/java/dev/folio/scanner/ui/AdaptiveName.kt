@@ -40,6 +40,16 @@ internal fun AdaptiveName(
         maxLines = lines, minLines = minLines, autoSize = autoSize)
 }
 
+// Centre the actual text block between the selection and overflow controls.
+// Reserving a second line inside BasicText lifts a single-line name above both icons.
+@Composable
+internal fun PageCaption(name: String, modifier: Modifier, grid: Boolean, color: Color = LocalContentColor.current) {
+    val style = if (grid) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium
+    AdaptiveName(name, modifier, minimumSp = 12, minLines = 1, color = color,
+        style = style.copy(textAlign = if (grid) androidx.compose.ui.text.style.TextAlign.Center
+            else androidx.compose.ui.text.style.TextAlign.Start))
+}
+
 @Composable
 internal fun documentBarHeight() = with(LocalDensity.current) {
     maxOf(72.dp, (MaterialTheme.typography.titleLarge.lineHeight * 2).toDp() + 8.dp)

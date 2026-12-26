@@ -68,7 +68,7 @@ class PdfEngine @Inject constructor() {
                 val data = if (quality == PdfQuality.ORIGINAL) ImageDataFactory.create(file.path) else compressed(file, quality)
                 // 150 dpi physical sizing preserves original aspect ratio and all embedded pixels.
                 val physical = layouts.getOrNull(index)?.dimensions
-                val page = pdf.addNewPage(if(physical==null) com.itextpdf.kernel.geom.PageSize(data.width * 72f / 150f, data.height * 72f / 150f)
+                val page = pdf.addNewPage(if(physical==null) com.itextpdf.kernel.geom.PageSize(data.width * 72f / dev.folio.scanner.data.ORIGINAL_PAGE_DPI, data.height * 72f / dev.folio.scanner.data.ORIGINAL_PAGE_DPI)
                     else com.itextpdf.kernel.geom.PageSize((physical.first*72/25.4).toFloat(),(physical.second*72/25.4).toFloat()))
                 val image = PdfImageXObject(data)
                 val scale = if(layouts.getOrNull(index)?.fit=="Fill") maxOf(page.pageSize.width/data.width,page.pageSize.height/data.height) else minOf(page.pageSize.width/data.width,page.pageSize.height/data.height)

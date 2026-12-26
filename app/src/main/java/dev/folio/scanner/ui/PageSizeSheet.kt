@@ -32,13 +32,21 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 import dev.folio.scanner.data.PageLayout
+import dev.folio.scanner.data.Page
+import dev.folio.scanner.data.referenceIndex
+import dev.folio.scanner.data.referenceLayout
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.ui.text.style.TextAlign
 
 
 
 @Composable
 
 internal fun PageSizeSheet(initial: PageLayout, image: android.graphics.Bitmap?, rotation: Int, dismiss: () -> Unit,
-    pageCount: Int? = null, applyToDocument: ((PageLayout) -> Unit)? = null, apply: (PageLayout) -> Unit) {
+    pageCount: Int? = null, references: List<Page> = emptyList(), currentId: String? = null,
+    applyToDocument: ((PageLayout) -> Unit)? = null, apply: (PageLayout) -> Unit) {
 
     var size by rememberSaveable { mutableStateOf(if (pageCount != null && initial.dimensions == null) "A4" else initial.size) }
     var landscape by rememberSaveable { mutableStateOf(initial.widthMm>initial.heightMm) }
@@ -49,42 +57,86 @@ internal fun PageSizeSheet(initial: PageLayout, image: android.graphics.Bitmap?,
 
     var height by rememberSaveable { mutableStateOf(if(initial.heightMm>0) initial.heightMm.toString() else "297") }
 
-    val paper=runCatching { PageLayout(size,fit,if(size=="Custom") width.toDouble() else if(landscape) 297.0 else 210.0,if(size=="Custom") height.toDouble() else if(landscape) 210.0 else 297.0) }.getOrNull()
+    var match by rememberSaveable { mutableStateOf("Paper") }
+    var number by rememberSaveable { mutableStateOf("1") }
+    val matchPage = match != "Paper" && references.size > 1
+    val index = referenceIndex(if (match == "First page") "1" else number, references.size)
+    val reference = index?.let { references[it] }
+    val paper = if (matchPage) reference?.let { it.referenceLayout(fit, if (it.id == currentId) rotation else it.rotation) }
+        else runCatching { PageLayout(size,fit,if(size=="Custom") width.toDouble() else if(landscape) 297.0 else 210.0,if(size=="Custom") height.toDouble() else if(landscape) 210.0 else 297.0) }.getOrNull()
 
     FolioSheet(onDismissRequest=dismiss) {
 
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
 
             Text(if (pageCount == null) "Page size" else "Make pages the same size",style=MaterialTheme.typography.titleLarge)
-            if (pageCount != null) Text("Apply one paper size to $pageCount pages.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (pageCount != null) {
+                val scope = if (pageCount == references.size) "all $pageCount pages" else "$pageCount selected pages"
+                Text("Apply one paper size to $scope.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
-            val sizeScroll = rememberScrollState()
-            Row(
-                Modifier.fillMaxWidth().filterScrollIndicator(sizeScroll, horizontal = true)
-                    .horizontalScroll(sizeScroll).padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            if (references.size > 1) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Paper", "First page", "Choose page").forEach { option ->
+                        FilterChip(match == option, { match = option }, label = { Text(option) })
+                    }
+                }
+            }
+            if (matchPage) {
+                if (match == "Choose page") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(enabled = index != null && index > 0,
+                            onClick = { number = requireNotNull(index).toString() }) {
+                            Icon(Icons.Outlined.KeyboardArrowDown, "Decrease reference page")
+                        }
+                        OutlinedTextField(number, { text ->
+                            number = text.take(10)
+                        }, label = { Text("Page (1–"+references.size+")") }, singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textAlign = TextAlign.Center),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                            isError = index == null, modifier = Modifier.weight(1f))
+                        IconButton(enabled = index != null && index < references.lastIndex,
+                            onClick = { number = (requireNotNull(index) + 2).toString() }) {
+                            Icon(Icons.Outlined.KeyboardArrowUp, "Increase reference page")
+                        }
+                    }
+                }
+                when {
+                    reference == null -> Text("Enter a page from 1 to "+references.size+".", color = MaterialTheme.colorScheme.error)
+                    paper == null -> Text("This page is outside the supported 10–1000 mm range.", color = MaterialTheme.colorScheme.error)
+                    else -> Text("Match page "+(reference.position + 1) + (reference.pageName?.let { " · $it" } ?: ""),
+                        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            } else {
+                val sizeScroll = rememberScrollState()
+                Row(
+                    Modifier.fillMaxWidth().filterScrollIndicator(sizeScroll, horizontal = true)
+                        .horizontalScroll(sizeScroll).padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
 
-                PageLayout.sizes.filter { pageCount == null || it != "Original" }.forEach { preset ->
-                    FilterChip(size==preset,{ size=preset },leadingIcon={ if(size==preset) Text("✓") },label={ Text(if(preset=="Original") "Original / Auto" else preset) })
+                    PageLayout.sizes.filter { pageCount == null || it != "Original" }.forEach { preset ->
+                        FilterChip(size==preset,{ size=preset },leadingIcon={ if(size==preset) Text("✓") },label={ Text(if(preset=="Original") "Original / Auto" else preset) })
+                    }
+
+                }
+
+                if(size !in listOf("Original","Square","Custom")) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!landscape,{ landscape=false },label={ Text("Portrait") })
+                    FilterChip(landscape,{ landscape=true },label={ Text("Landscape") })
+                }
+                if(size=="Custom") {
+
+                    OutlinedTextField(width,{ width=it },label={ Text("Width (mm)") },keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Decimal),singleLine=true,isError=paper==null,modifier=Modifier.fillMaxWidth())
+
+                    OutlinedTextField(height,{ height=it },label={ Text("Height (mm)") },keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Decimal),singleLine=true,isError=paper==null,modifier=Modifier.fillMaxWidth())
+
+                    if(paper==null) Text("Use dimensions between 10 and 1000 mm.",color=MaterialTheme.colorScheme.error)
+
                 }
 
             }
-
-            if(size !in listOf("Original","Square","Custom")) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                FilterChip(!landscape,{ landscape=false },label={ Text("Portrait") })
-                FilterChip(landscape,{ landscape=true },label={ Text("Landscape") })
-            }
-            if(size=="Custom") {
-
-                OutlinedTextField(width,{ width=it },label={ Text("Width (mm)") },keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Decimal),singleLine=true,isError=paper==null,modifier=Modifier.fillMaxWidth())
-
-                OutlinedTextField(height,{ height=it },label={ Text("Height (mm)") },keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Decimal),singleLine=true,isError=paper==null,modifier=Modifier.fillMaxWidth())
-
-                if(paper==null) Text("Use dimensions between 10 and 1000 mm.",color=MaterialTheme.colorScheme.error)
-
-            }
-
             if(paper!=null && image!=null) {
 
                 val turned=rotation % 180 != 0
@@ -97,7 +149,7 @@ internal fun PageSizeSheet(initial: PageLayout, image: android.graphics.Bitmap?,
 
                 Box(Modifier.fillMaxWidth().height(220.dp).background(MaterialTheme.colorScheme.surfaceContainer),contentAlignment=Alignment.Center) {
 
-                    Canvas(Modifier.fillMaxSize().padding(12.dp).semantics { contentDescription="Page size preview"; stateDescription="$size · $fit · aspect $ratio" }) {
+                    Canvas(Modifier.fillMaxSize().padding(12.dp).semantics { contentDescription="Page size preview"; stateDescription=(if (matchPage) match else size) + " · $fit · aspect $ratio" }) {
 
                         val page=dev.folio.scanner.ui.fit(this.size.width,this.size.height,ratio)
 
@@ -131,9 +183,9 @@ internal fun PageSizeSheet(initial: PageLayout, image: android.graphics.Bitmap?,
 
             }
 
-            paper?.dimensions?.let { Text("${it.first} × ${it.second} mm",style=MaterialTheme.typography.bodyMedium) }
+            paper?.dimensions?.let { Text("%.1f × %.1f mm".format(it.first, it.second),style=MaterialTheme.typography.bodyMedium) }
 
-            if(size!="Original") {
+            if(matchPage || size!="Original") {
 
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
 

@@ -194,7 +194,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                     @Composable fun pageActions(modifier:Modifier=Modifier) {
                         Row(modifier,verticalAlignment=Alignment.CenterVertically) {
                             Checkbox(page.id in selected,{ checked -> selected=if(checked) selected+page.id else selected-page.id },modifier=Modifier.semantics { contentDescription="Select ${if(page.pageName==null) "page ${page.position+1}" else page.label()}" })
-                            AdaptiveName(page.label(), Modifier.weight(1f), minimumSp = 12)
+                            PageCaption(page.label(), Modifier.weight(1f), grid)
                             FolioOverflowButton("Actions for ${if(page.pageName==null) "page ${page.position+1}" else page.label()}", { pageAction = page })
                         }
                     }
@@ -223,7 +223,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
     }
     if (sharing && doc != null) DocumentShareSheet(doc, scopedPages, model) { sharing = false }
     if (sizing && doc != null && scopedPages.size > 1) {
-        PageSizeSheet(scopedPages.first().layout(), null, 0, dismiss = { sizing = false }, pageCount = scopedPages.size) { paper ->
+        PageSizeSheet(scopedPages.first().layout(), null, 0, dismiss = { sizing = false }, pageCount = scopedPages.size, references = pages) { paper ->
             val ids = selected.takeIf { it.isNotEmpty() }?.toSet()
             sizing = false
             model.run { model.repository.applyPageSize(doc.id, ids, paper) }
@@ -408,12 +408,15 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
         }
     }
     fun swipePage(direction:Int) {
-        if(draft || !canSave || processing || adjustments || sizeSheet || sharing || editorPrinting) return
+        if (draft || pageIndex < 0 || busy || model.busy.value || adjustments || sizeSheet || sharing || editorPrinting) return
+        val persisted = editorPage ?: return
+        // A cached thumbnail may be visible before the full preview is ready. Never
+        // wait for its renderer to save edits; persistence uses the original source.
+        val changed = paperLoaded && rotation >= 0 && (sameSize ||
+            Enhancement.decode(persisted.enhancement) != config || persisted.rotation != rotation || persisted.layout() != layout)
         val target=printPages.getOrNull(pageIndex+direction) ?: return
         model.run {
-            val persisted=editorPage ?: return@run
-            if(sameSize || Enhancement.decode(persisted.enhancement)!=config || persisted.rotation!=rotation || persisted.layout()!=layout)
-                persistPage()
+            if (changed) persistPage()
             swipeDirection=direction
             pageId=target.id
         }
@@ -525,7 +528,7 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
                     remember(page.thumbnailUri) { ThumbnailCache.peek(page.thumbnailUri) }
                 }
                 val visible = if(before) source else preview ?: cached
-                androidx.compose.animation.AnimatedContent(pageId, transitionSpec = {
+                androidx.compose.animation.AnimatedContent(pageId, modifier = Modifier.fillMaxSize(), transitionSpec = {
                     (FolioMotion.enter(swipeDirection) togetherWith FolioMotion.exit(-swipeDirection)).using(null)
                 }, label = "Page navigation") { displayedId ->
                     var previous by remember(displayedId) { mutableStateOf<PageVisual?>(null) }
@@ -535,7 +538,7 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
                     (if (current) live else previous)?.let { visual ->
                         key(displayedId, adjustments) {
                             DocumentCanvas(visual.image, if (visual.original) "Original page preview" else "Enhanced page preview",
-                                Modifier.fillMaxSize(), visual.rotation, if (draft || !current) null else ::swipePage)
+                                Modifier.fillMaxSize(), visual.rotation, if (draft || !current || adjustments || pageIndex < 0) null else ::swipePage)
                         }
                     }
                 }
@@ -606,6 +609,7 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
             sameSize = all; sizeSheet = false
         }
         PageSizeSheet(layout, source, rotation.coerceAtLeast(0), { sizeSheet = false },
+            references = if (draft) emptyList() else printPages, currentId = pageId,
             applyToDocument = if (!draft && printPages.size > 1) ({ paper -> pick(paper, true) }) else null
         ) { paper -> pick(paper, false) }
     }

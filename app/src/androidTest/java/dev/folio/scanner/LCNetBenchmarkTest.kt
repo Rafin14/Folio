@@ -71,7 +71,7 @@ class LCNetBenchmarkTest {
                 scenario.onActivity { activity ->
                     val view=PreviewView(activity).apply { scaleType=PreviewView.ScaleType.FIT_CENTER }
                     activity.setContentView(view)
-                    scanner.bind(view,activity,false,{ _,_,_ -> if(warm.count>0) warm.countDown() else { ticks+=SystemClock.elapsedRealtimeNanos(); costs+=pipeline.diagnostics.totalMs } },{ failure.set(it) })
+                    scanner.bind(view,activity,false,null,{ _, _ -> },{ _,_,_ -> if(warm.count>0) warm.countDown() else { ticks+=SystemClock.elapsedRealtimeNanos(); costs+=pipeline.diagnostics.totalMs } },{ failure.set(it) })
                 }
                 try {
                     assertTrue("Camera analysis did not warm: ${failure.get()}",warm.await(30,TimeUnit.SECONDS))

@@ -16,6 +16,10 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import android.util.Size as CaptureSize
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -90,6 +94,14 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
     }
     val preview = remember { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FIT_CENTER; implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
     val scanner = remember { CameraScanner(context, model.pipeline) }
+    val cameraPrefs = remember { context.getSharedPreferences("capture", 0) }
+    val sizeKey = if (front) "frontResolution" else "rearResolution"
+    var requestedSize by remember(sizeKey) {
+        mutableStateOf(cameraPrefs.getString(sizeKey, null)?.let { runCatching { CaptureSize.parseSize(it) }.getOrNull() })
+    }
+    var captureSizes by remember(front) { mutableStateOf(emptyList<CaptureSize>()) }
+    var actualSize by remember(front) { mutableStateOf<CaptureSize?>(null) }
+    var showSizes by rememberSaveable { mutableStateOf(false) }
     val attached = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
     fun openReview(id: String) {
         if (attached.get() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) review(id)
@@ -109,9 +121,14 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
         }
     }
     DisposableEffect(scanner) { onDispose { attached.set(false); scanner.close() } }
-    LaunchedEffect(permitted, front) {
+    LaunchedEffect(permitted, front, requestedSize) {
         corners = null; stable = false
-        if (permitted) scanner.bind(preview, owner, front, { points, ratio, still -> corners = points; aspect = ratio; stable = still }, ::failure)
+        actualSize = null
+        if (permitted) scanner.bind(preview, owner, front, requestedSize, { sizes, actual ->
+            captureSizes = sizes
+            actualSize = actual
+            if (torch) scanner.torch(true, ::failure)
+        }, { points, ratio, still -> corners = points; aspect = ratio; stable = still }, ::failure)
     }
     fun capture() {
         if (capturing || busy) return
@@ -132,7 +149,16 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
             finally { if (!accepted) capturing = false }
         } }, ::failure)
     }
-    LaunchedEffect(stable, auto, capturing, busy) { if (stable && auto && !capturing && !busy && !front) capture() }
+    LaunchedEffect(stable, auto, capturing, busy, showSizes) {
+        if (stable && auto && !capturing && !busy && !front && !showSizes) capture()
+    }
+    if (permitted && showSizes) {
+        CaptureResolutionSheet(captureSizes, requestedSize, actualSize, { showSizes = false }) { choice ->
+            requestedSize = choice
+            cameraPrefs.edit().putString(sizeKey, choice?.toString()).apply()
+            showSizes = false
+        }
+    }
     val scannerColors=MaterialTheme.colorScheme
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -184,6 +210,8 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             ScannerButton(back,Icons.AutoMirrored.Filled.ArrowBack,"Cancel scanning")
             Text("Scan document",color=scannerColors.onSurface,style=MaterialTheme.typography.labelLarge,maxLines=1,modifier=Modifier.weight(1f).background(scannerColors.surfaceContainerHigh.copy(alpha=.94f),androidx.compose.foundation.shape.CircleShape).padding(horizontal=12.dp,vertical=8.dp).then(if(dev.folio.scanner.BuildConfig.DEBUG) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress={ detectionDebug=!detectionDebug }) } else Modifier))
+            if (permitted) ScannerButton({ showSizes = true }, Icons.Outlined.AspectRatio,
+                "Scan resolution", !capturing && !busy)
             ScannerButton({ torch=!torch; scanner.torch(torch,::failure) },if(torch) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,"Toggle torch")
             ScannerButton({ front=!front; torch=false },Icons.Outlined.Cameraswitch,"Switch camera")
         }
@@ -426,4 +454,40 @@ private fun cropViewport(width: Float, height: Float, aspect: Float, inset: Floa
 internal fun fit(width: Float, height: Float, aspect: Float, inset: Float = 0f): FloatArray {
     val w = minOf((width - inset * 2).coerceAtLeast(1f), (height - inset * 2).coerceAtLeast(1f) * aspect); val h = w / aspect
     return floatArrayOf((width - w) / 2, (height - h) / 2, w, h)
+}
+
+
+@Composable
+private fun CaptureResolutionSheet(
+    sizes: List<CaptureSize>, requested: CaptureSize?, actual: CaptureSize?,
+    dismiss: () -> Unit, select: (CaptureSize?) -> Unit
+) {
+    fun dimensions(size: CaptureSize): String {
+        val mp = size.width.toDouble() * size.height / 1_000_000
+        val format = if (mp < .1) "%d × %d · %.2f MP" else "%d × %d · %.1f MP"
+        return format.format(size.width, size.height, mp)
+    }
+    FolioSheet(onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Text("Scan resolution", style = MaterialTheme.typography.titleLarge)
+            Text(actual?.let { "Active · " + dimensions(it) } ?: "Starting camera…",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Text(if (requested != null && actual != null && actual != requested)
+                "This lens is using a compatible size instead of " + dimensions(requested) + "."
+            else "Larger photos take more space. Cropping can reduce the final dimensions.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp))
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).selectableGroup()) {
+                for (choice in listOf(null) + sizes) {
+                    val active = choice == requested
+                    Row(Modifier.fillMaxWidth().selectable(active, role = Role.RadioButton) { select(choice) }
+                        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(active, onClick = null)
+                        Text(choice?.let(::dimensions) ?: "Highest available", Modifier.padding(start = 12.dp))
+                    }
+                }
+            }
+            TextButton(dismiss, Modifier.align(Alignment.End)) { Text("Close") }
+        }
+    }
 }

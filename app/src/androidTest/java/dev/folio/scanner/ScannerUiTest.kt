@@ -32,6 +32,18 @@ class ScannerUiTest {
         }
         compose.waitForIdle()
         snapshot("scanner")
+        compose.onNodeWithContentDescription("Scan resolution").performClick()
+        compose.onNodeWithText("Highest available").assertExists()
+        snapshot("resolution")
+        val choices = compose.onAllNodes(hasText(" MP", substring = true) and hasClickAction())
+        if (choices.fetchSemanticsNodes().size > 1) {
+            choices[1].performScrollTo().performClick()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Scan resolution").performClick()
+            choices[1].assertIsSelected()
+            snapshot("chosen-resolution")
+        }
+        compose.onNodeWithText("Highest available").performClick()
         compose.onNodeWithText("Scan document").performTouchInput { longClick() }
         compose.waitUntil(15000) { compose.onAllNodesWithText("Detection diagnostics",substring=true).fetchSemanticsNodes().isNotEmpty() }
         snapshot("detection-debug")

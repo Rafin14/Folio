@@ -1,5 +1,27 @@
 # Folio release notes
 
+## [2.2.13](https://github.com/Rafin14/Folio/releases/tag/v2.2.13)
+
+### Match pages in a scan
+
+In **Make pages the same size**, choose **First page** or **Choose page**. Enter a page number or use the arrows to preview the reference size. Apply it to the whole document or just the pages you selected. **Fit** keeps all the content. **Fill / crop** trims the edges to fill the page.
+
+### Capture and edit
+
+- Choose a scan resolution for each camera or leave **Highest available** on. The camera shows the active resolution.
+- Swipe left or right in **Edit page** to move between scans. Zoomed pages still pan, and edits save as you move.
+- Single-line page names now line up with the checkbox and menu.
+- Share PDFs and images without an extra preparation dialog. Progress stays in the share sheet, and long documents load previews as you scroll.
+
+### Search and updates
+
+- Scroll your search results to compact the header. Your search stays visible.
+- Folio can now check GitHub for updates at startup. You choose when to download and install. Use **Settings → Check for updates** at any time, even with automatic checks off.
+
+### Updating from 2.2.12
+
+Download [Folio-2.2.13-universal.apk](https://github.com/Rafin14/Folio/releases/download/v2.2.13/Folio-2.2.13-universal.apk) and install it over your existing GitHub copy. Keep Folio installed to preserve your library. Future releases will appear in the app.
+
 ## [2.2.12](https://github.com/Rafin14/Folio/releases/tag/v2.2.12)
 
 ### Split and build PDFs

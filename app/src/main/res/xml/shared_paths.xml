@@ -2,4 +2,5 @@
     <files-path name="documents" path="documents/" />
     <cache-path name="shared-images" path="shared-images/" />
     <cache-path name="shared-pdfs" path="shared-pdfs/" />
+    <cache-path name="verified-updates" path="updates/" />
 </paths>

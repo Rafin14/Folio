@@ -33,6 +33,23 @@ data class PageLayout(val size: String = "Original", val fit: String = "Fit", va
 }
 
 fun Page.layout() = PageLayout(pageSize, pageFit, pageWidthMm, pageHeightMm)
+// Original scans use the same physical scale as an original-quality PDF export.
+const val ORIGINAL_PAGE_DPI = 150
+
+fun Page.referenceLayout(fit: String, currentRotation: Int = rotation): PageLayout? {
+    val saved = layout()
+    if (saved.dimensions != null) return saved.copy(fit = fit)
+    val turned = (currentRotation - rotation) % 180 != 0
+    val w = (if (turned) height else width) * 25.4 / ORIGINAL_PAGE_DPI
+    val h = (if (turned) width else height) * 25.4 / ORIGINAL_PAGE_DPI
+    if (w !in 10.0..1000.0 || h !in 10.0..1000.0) return null
+    return PageLayout("Custom", fit, w, h)
+}
+
+fun referenceIndex(text: String, count: Int): Int? =
+    text.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+        ?.toIntOrNull()?.takeIf { it in 1..count }?.minus(1)
+
 fun Page.label() = pageName?.takeIf { it.isNotBlank() } ?: "Page ${position + 1}"
 fun pageName(value: String): String? = value.trim().takeIf { it.isNotEmpty() }?.also {
     require(it.length <= 120 && it.none { c -> c.isISOControl() }) { "Use a name with 120 characters or fewer and no control characters." }

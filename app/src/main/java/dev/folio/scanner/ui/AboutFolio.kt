@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 
 private const val SOURCE="https://github.com/Rafin14/Folio"
 
-@Composable internal fun AboutFolio() {
+@Composable internal fun AboutFolio(updates: FolioUpdates?) {
     val context=LocalContext.current
     val urls=LocalUriHandler.current
     var page by rememberSaveable { mutableStateOf("") }
@@ -30,6 +30,7 @@ private const val SOURCE="https://github.com/Rafin14/Folio"
     Text("About Folio · ${BuildConfig.VERSION_NAME}",style=MaterialTheme.typography.titleMedium)
     FolioPanel {
         Column {
+            UpdateSettings(updates)
             listOf(privacy,legal).forEach { label ->
                 ListItem(headlineContent={ Text(label) },colors=ListItemDefaults.colors(containerColor=Color.Transparent),
                     leadingContent={ Icon(if(label==privacy) Icons.Outlined.Security else Icons.Outlined.Code,null) },

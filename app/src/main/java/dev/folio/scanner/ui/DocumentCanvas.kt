@@ -16,7 +16,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlin.math.abs
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -44,21 +47,32 @@ internal fun DocumentCanvas(image: Bitmap, description: String, modifier: Modifi
     }.pointerInput(onPageSwipe!=null) {
         if(onPageSwipe==null) return@pointerInput
         awaitEachGesture {
-            val down=awaitFirstDown(requireUnconsumed=false)
-            if(zoom>1f) return@awaitEachGesture
-            var dx=0f;var dy=0f;var horizontal=false
-            val threshold=minOf(size.width*.25f,160.dp.toPx()).coerceAtLeast(80.dp.toPx())
-            while(true) {
-                val event=awaitPointerEvent()
-                if(event.changes.count { it.pressed }>1) break
-                val change=event.changes.firstOrNull { it.id==down.id } ?: break
-                if(change.isConsumed) break
-                dx+=change.position.x-change.previousPosition.x;dy+=change.position.y-change.previousPosition.y
-                if(!horizontal && kotlin.math.abs(dy)>viewConfiguration.touchSlop && kotlin.math.abs(dy)>kotlin.math.abs(dx)) break
-                if(kotlin.math.abs(dx)>viewConfiguration.touchSlop && kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.5f) horizontal=true
-                if(horizontal) change.consume()
-                if(!change.pressed) {
-                    if(horizontal && kotlin.math.abs(dx)>threshold) swipe?.invoke(if(dx<0) 1 else -1)
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (zoom > 1f) return@awaitEachGesture
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            val distance = (size.width * .16f).coerceIn(48.dp.toPx(), 96.dp.toPx())
+            val minFling = 24.dp.toPx()
+            var horizontal = false
+            while (true) {
+                // Observe before the double-tap recognizer consumes the final up event.
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed || zoom > 1f) break
+                val delta = change.position - down.position
+                val x = abs(delta.x)
+                val y = abs(delta.y)
+                if (!horizontal && y > viewConfiguration.touchSlop && y >= x) break
+                if (x > viewConfiguration.touchSlop && x > y * 1.35f) horizontal = true
+                tracker.addPosition(change.uptimeMillis, change.position)
+                if (horizontal && change.pressed) change.consume()
+                if (!change.pressed) {
+                    val speed = tracker.calculateVelocity().x
+                    val fling = x >= minFling && abs(speed) >= 650.dp.toPx() && speed * delta.x > 0f
+                    if (horizontal && x > y * 1.2f && (x >= distance || fling)) {
+                        change.consume()
+                        swipe?.invoke(if (delta.x < 0) 1 else -1)
+                    }
                     break
                 }
             }

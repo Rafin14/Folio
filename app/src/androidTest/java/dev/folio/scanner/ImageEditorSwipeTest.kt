@@ -36,7 +36,11 @@ class ImageEditorSwipeTest {
                 compose.activityRule.scenario.onActivity {activity -> activity.setContent {key(theme) {FolioTheme(theme) {PageEditor(pages[0].id,model,{}, {})}}}}
                 ready(1);swipe(false);ready(1)
                 compose.onNodeWithText("Rotate",substring=false).performScrollTo().performClick()
-                ready(1);swipe(true);ready(2)
+                ready(1)
+                compose.onNodeWithContentDescription("Enhanced page preview").performTouchInput {
+                    swipe(center, center.copy(x = center.x - width * .21f), durationMillis = 280)
+                }
+                ready(2)
                 assertEquals(90,runBlocking {model.repository.dao.page(pages[0].id)!!.rotation})
                 val canvas=compose.onNodeWithContentDescription("Enhanced page preview")
                 val zoom=canvas.fetchSemanticsNode().config[SemanticsActions.CustomActions].first {it.label=="Zoom in"}

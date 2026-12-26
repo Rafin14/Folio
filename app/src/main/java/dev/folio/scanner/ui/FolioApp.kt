@@ -166,6 +166,7 @@ fun FolioApp(model: LibraryViewModel) {
     val nav = rememberNavController()
     val forward = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val snack = remember { SnackbarHostState() }
+    val updates = rememberFolioUpdates()
     var creating by rememberSaveable { mutableStateOf(false) }
     var createdId by rememberSaveable { mutableStateOf<String?>(null) }
     var creationBackdrop by remember { mutableStateOf<LibraryState?>(null) }
@@ -208,6 +209,9 @@ fun FolioApp(model: LibraryViewModel) {
     )
     FolioTheme(theme, cameraOverlay = cameraRoute, blurEnabled = blurEnabled, blurStrength = blurStrength,
         translucency = translucency) {
+        if (updates != null && (route == "library" || route == "settings") && !busy && !creating) {
+            UpdatePrompt(updates)
+        }
         // Each destination owns its system insets; nested Scaffolds must not add them twice.
         Scaffold(snackbarHost = { SnackbarHost(snack,Modifier.navigationBarsPadding()) }, contentWindowInsets = WindowInsets(0,0,0,0)) { outer ->
             Box(Modifier.fillMaxSize().padding(outer)) {
@@ -273,7 +277,7 @@ fun FolioApp(model: LibraryViewModel) {
                             { draft -> entry.openFromHere("scan-edit/$draft") }, entry.arguments?.getString("replace"))
                     }
                     composable("settings") { entry ->
-                        SettingsScreen(theme, { theme = it; preferences.edit { putString("theme", it) } },
+                        SettingsScreen(updates, theme, { theme = it; preferences.edit { putString("theme", it) } },
                             { entry.backFromHere() }, { entry.openFromHere("backup") }, { entry.openFromHere("ocr-settings") },
                             setBlur = { blurEnabled = it; preferences.edit { putBoolean("glassBlurEnabled", it) } },
                             setBlurStrength = { blurStrength = it; preferences.edit { putInt("glassBlurStrength", it) } },
@@ -417,7 +421,8 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     var grid by rememberSaveable { mutableStateOf(prefs.getBoolean("libraryGrid",false)) }
     var searching by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    fun leaveSearch() { query=""; searching=false; focus.clearFocus() }
+    var foldAfterIme by remember(query) { mutableStateOf(false) }
+    fun leaveSearch() { foldAfterIme=false; query=""; searching=false; focus.clearFocus() }
     androidx.activity.compose.BackHandler(searching || query.isNotEmpty()) { leaveSearch() }
     val clearSearch by rememberUpdatedState { if(selection.isNotEmpty()) selection=emptyList() else leaveSearch() }
     val activeSearch=searching || query.isNotEmpty()
@@ -518,6 +523,11 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
         listState.requestScrollToItem(0)
         gridState.requestScrollToItem(0)
     }
+    var wasSearching by remember { mutableStateOf(activeSearch) }
+    LaunchedEffect(activeSearch) {
+        if (wasSearching && !activeSearch) resetDocumentScroll()
+        wasSearching = activeSearch
+    }
     var revealPinned by remember { mutableStateOf<String?>(null) }
     fun star(doc: Document) { model.run {
         model.repository.favorite(doc.id)
@@ -565,7 +575,15 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     } }
     val backdrop = rememberDockBackdrop(true, sampleScale = .5f, sampleWeight = foldGlassWeight)
     val haptic = LocalHapticFeedback.current
-    val canCompact = docs.isNotEmpty() && tab != 2 && selection.isEmpty() && !revealSearch && !activeSearch && !keyboardOpen && filterDay == null
+    val hasResults = docs.isNotEmpty() || visibleHits.isNotEmpty()
+    val canCompact = hasResults && tab != 2 && selection.isEmpty() && !keyboardOpen
+    val dismissOnDrag by rememberUpdatedState {
+        if (keyboardOpen && hasResults && tab != 2 && !foldAfterIme) {
+            foldAfterIme = true
+            settleHeader(1f)
+            dismissSearchKeyboard()
+        }
+    }
     var toolbarHeight by remember { mutableIntStateOf(0) }
     var tabsHeight by remember { mutableIntStateOf(0) }
     val headerState by remember {
@@ -581,7 +599,14 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     val compactActions by remember { derivedStateOf { headerProgress >= .55f } }
     val currentScroll by rememberUpdatedState<ScrollableState>(if (grid) gridState else listState)
     val compactOnScroll by rememberUpdatedState(canCompact)
-    LaunchedEffect(canCompact) { if (!canCompact) settleHeader(0f) }
+    // Fold while the keyboard retreats so the full header never flashes between the two states.
+    LaunchedEffect(canCompact, keyboardOpen, foldAfterIme) {
+        if (!canCompact && !(foldAfterIme && keyboardOpen)) settleHeader(0f)
+        if (foldAfterIme && !keyboardOpen) foldAfterIme = false
+    }
+    val searchExpanded by remember { derivedStateOf { headerProgress == 0f } }
+    LaunchedEffect(revealSearch) { if (revealSearch) settleHeader(0f) }
+    val revealing by rememberUpdatedState(revealSearch)
     val headerScroll = remember {
         object : NestedScrollConnection {
             private fun consume(delta: Float): Offset {
@@ -593,6 +618,8 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
             }
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (revealing) return Offset.Zero
+                if (source == NestedScrollSource.UserInput && available.y < -kotlin.math.abs(available.x)) dismissOnDrag()
                 if (source == NestedScrollSource.UserInput && available.y != 0f && compactOnScroll) settlingHeader?.cancel()
                 if (!compactOnScroll || available.y >= -kotlin.math.abs(available.x)) return Offset.Zero
                 return consume(available.y)
@@ -651,7 +678,9 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                         .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(painterResource(dev.folio.scanner.R.drawable.ic_folio_mark), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("Folio", style = MaterialTheme.typography.headlineSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif),
+                        val showQuery = compactActions && query.isNotBlank()
+                        Text(if (showQuery) query else "Folio", style = if (showQuery) MaterialTheme.typography.titleMedium
+                            else MaterialTheme.typography.headlineSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif),
                             fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val toolbarBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .82f))
@@ -664,7 +693,11 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                 IconButton(onClick = { revealSearch = true }, enabled = compactActions) {
                                     Icon(Icons.Outlined.Search, "Open Library search")
                                 }
-                                OutlinedIconButton(onClick = ::importDocuments, enabled = compactActions && !busy,
+                                if (activeSearch && compactActions) {
+                                    IconButton(onClick = ::leaveSearch) {
+                                        Icon(Icons.Outlined.Close, "Close search")
+                                    }
+                                } else OutlinedIconButton(onClick = ::importDocuments, enabled = compactActions && !busy,
                                     shape = MaterialTheme.shapes.medium, border = toolbarBorder, colors = toolbarIconColors) {
                                     Icon(Icons.Outlined.FileOpen, "Import", Modifier.size(20.dp))
                                 }
@@ -691,15 +724,15 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                         stableHeight = canCompact,
                         searchVisible = { 1f - headerProgress },
-                        detailsVisible = { (1f - headerProgress) * (1f - keyboardProgress()) },
+                        detailsVisible = { if (foldAfterIme) 0f else (1f - headerProgress) * (1f - keyboardProgress()) },
                         search = {
                         Column(Modifier.fillMaxWidth().onSizeChanged { searchHeight = it.height }.padding(top = 4.dp)
                             .then(if (compactHeader) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
-                                OutlinedTextField(query, { query = it }, placeholder = { Text("Search documents") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                                OutlinedTextField(query, { query = it; resetDocumentScroll() }, placeholder = { Text("Search documents") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
                                     trailingIcon = { Row {
                                         IconButton(onClick=::leaveSearch, enabled = activeSearch,
                                             modifier = Modifier.revealHeaderSize(horizontal = true) { closeSearchFraction.value }) {
-                                            Icon(Icons.Outlined.Close, if (activeSearch) "Close search" else null)
+                                            Icon(Icons.Outlined.Close, if (activeSearch && !compactActions) "Close search" else null)
                                         }
                                         IconButton(onClick = {
                                             if (keyboardOpen) changeLayout(!grid)
@@ -733,8 +766,8 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                     Text("$recognizing pages still recognizing text…", style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                LaunchedEffect(revealSearch, compactHeader) {
-                                    if (revealSearch && !compactHeader) {
+                                LaunchedEffect(revealSearch, searchExpanded) {
+                                    if (revealSearch && searchExpanded) {
                                         searchFocus.requestFocus()
                                         revealSearch = false
                                     }
@@ -996,8 +1029,8 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     }
     share?.let { id ->
         val doc=state.documents.find { it.id==id }
-        val pages by remember(id) { model.repository.dao.observePages(id) }.collectAsStateWithLifecycle(emptyList())
-        if(doc!=null) DocumentShareSheet(doc,pages,model) { share=null }
+        val pages by remember(id) { model.repository.dao.observePages(id) }.collectAsStateWithLifecycle(null)
+        if (doc != null) pages?.let { DocumentShareSheet(doc, it, model) { share = null } }
     }
     print?.let { id ->
         val doc=state.documents.find { it.id==id }
@@ -1211,7 +1244,7 @@ internal fun DocumentCover(doc: Document,model: LibraryViewModel,modifier: Modif
 }
 
 @Composable
-private fun SettingsScreen(theme: String, change: (String) -> Unit, back: () -> Unit, backup: () -> Unit, ocr: () -> Unit,
+private fun SettingsScreen(updates: FolioUpdates?, theme: String, change: (String) -> Unit, back: () -> Unit, backup: () -> Unit, ocr: () -> Unit,
     setBlur: (Boolean) -> Unit, setBlurStrength: (Int) -> Unit, setTranslucency: (Int) -> Unit) {
     Scaffold(topBar = { FolioTopBar(title = { Text("Settings") }, navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1263,7 +1296,7 @@ private fun SettingsScreen(theme: String, change: (String) -> Unit, back: () -> 
                     ListItem(headlineContent={ Text("Text recognition") },supportingContent={ Text("Offline · English printed documents") },leadingContent={ Icon(Icons.AutoMirrored.Outlined.TextSnippet,null) },trailingContent={ Icon(Icons.Outlined.ChevronRight,null) },colors=panels,modifier=Modifier.clickable(onClick=ocr))
                 }
             }
-            AboutFolio()
+            AboutFolio(updates)
             FolioPanel {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Private by default", style = MaterialTheme.typography.titleMedium)
