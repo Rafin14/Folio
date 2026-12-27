@@ -1,5 +1,19 @@
 # Folio release notes
 
+## [2.2.14](https://github.com/Rafin14/Folio/releases/tag/v2.2.14)
+
+### Generate PDF
+
+- **Folio Documents** now shows scans and imported images when you start a PDF or add more pages. PDFs already saved in Folio stay out of this picker.
+- If there are no scans or images to choose from, Folio explains how to get started.
+- Selecting one page now shows “1 page selected.”
+
+You can still add PDFs from device storage or use **Merge PDF** to combine PDFs saved in Folio.
+
+### Update
+
+On Folio 2.2.13, open **Settings → Check for updates** or use the prompt at startup. Choose **Download**, then **Install**, and confirm the update in Android.
+
 ## [2.2.13](https://github.com/Rafin14/Folio/releases/tag/v2.2.13)
 
 ### Match pages in a scan

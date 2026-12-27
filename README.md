@@ -8,9 +8,9 @@
 
 </div>
 
-## [Folio 2.2.13](https://github.com/Rafin14/Folio/releases/tag/v2.2.13)
+## [Folio 2.2.14](https://github.com/Rafin14/Folio/releases/tag/v2.2.14)
 
-Match the size of a scan to any page, choose a camera resolution and swipe between pages while editing. The GitHub edition can now check for updates on startup. [See what changed and how to update](CHANGELOG.md).
+Generate PDFs from scans and images in Folio. To combine existing library PDFs, use Merge PDF. [See what changed and how to update](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 

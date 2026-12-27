@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun ManagedPdfChooser(model:LibraryViewModel,dismiss:()->Unit,select:(String)->Unit) {
-    FolioPageChooser(model,false,dismiss,pdfOnly=true,selectDocument=select) {}
+    FolioPageChooser(model,false,dismiss,source=FolioSource.PDF,selectDocument=select) {}
 }
 
 @Composable internal fun PdfBadge(modifier:Modifier=Modifier) {

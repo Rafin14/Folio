@@ -25,21 +25,44 @@ import dev.folio.scanner.pdf.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal enum class FolioSource { ANY, PDF, SCANS }
+
+private fun pageCountLabel(count: Int) = if (count == 1) "1 page" else "$count pages"
+
 /** One compact read-only library browser, with single-page or ordered multi-page selection. */
 @Composable
-internal fun FolioPageChooser(model:LibraryViewModel,single:Boolean,dismiss:()->Unit,pdfOnly:Boolean=false,selectDocument:((String)->Unit)?=null,accept:(List<FolioPageChoice>)->Unit) {
+internal fun FolioPageChooser(model:LibraryViewModel,single:Boolean,dismiss:()->Unit,source: FolioSource = FolioSource.ANY,selectDocument:((String)->Unit)?=null,accept:(List<FolioPageChoice>)->Unit) {
     val choosingDocument=selectDocument!=null
     val library by model.state.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
-    val allPages by produceState<List<Page>?>(null,library.documents) {
-        value=if(choosingDocument) emptyList() else withContext(Dispatchers.IO) { model.repository.dao.allPages().filter { it.trashedAt==null && library.documents.any { d -> d.id==it.documentId && (!pdfOnly || d.importedPdf) } } }
+    val pdfOnly = source == FolioSource.PDF
+    val documents = remember(library.documents, source) {
+        library.documents.filter { doc ->
+            when (source) {
+                FolioSource.PDF -> doc.importedPdf
+                FolioSource.SCANS -> !doc.importedPdf && doc.pageCount > 0
+                FolioSource.ANY -> doc.pageCount > 0
+            }
+        }
     }
-    val pages=allPages.orEmpty()
+    val allPages by produceState<List<Page>?>(null, documents, choosingDocument) {
+        if (choosingDocument || documents.isEmpty()) {
+            value = emptyList()
+        } else {
+            val ids = documents.mapTo(hashSetOf()) { it.id }
+            value = withContext(Dispatchers.IO) {
+                model.repository.dao.allPages().filter { it.trashedAt == null && it.documentId in ids }
+            }
+        }
+    }
+    val pages = allPages.orEmpty()
+    val byDocument = remember(pages) { pages.groupBy { it.documentId } }
+    val byId = remember(pages) { pages.associateBy { it.id } }
     var selectedDocument by rememberSaveable { mutableStateOf("") }
     var documentId by rememberSaveable { mutableStateOf("") }
     var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val selected=selectedIds.mapNotNull { id -> pages.find { it.id==id }?.let { FolioPageChoice(it.documentId,id) } }
-    val document=library.documents.find { it.id==documentId }
+    val selected=selectedIds.mapNotNull { id -> byId[id]?.let { FolioPageChoice(it.documentId,id) } }
+    val document=documents.find { it.id==documentId }
     BackHandler { if(documentId.isNotEmpty()) documentId="" else dismiss() }
     val windowHeight=LocalWindowInfo.current.containerSize.height
     val maximumHeight=with(LocalDensity.current) { windowHeight.toDp()*.76f }
@@ -56,11 +79,11 @@ internal fun FolioPageChooser(model:LibraryViewModel,single:Boolean,dismiss:()->
                 }
                 Text(if(choosingDocument) (if(pdfOnly) "Select a PDF to continue." else "Select a document to continue.") else if(single) "Choose one page. Folio keeps the original." else "Check a document for all pages, or open it to choose pages. Numbers show PDF order.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(allPages==null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                val visible=if(documentId.isEmpty()) library.documents.filter { d -> if(choosingDocument) (if(pdfOnly) d.importedPdf else d.pageCount>0) else pages.any { it.documentId==d.id } } else emptyList()
+                val visible = if (choosingDocument) documents else documents.filter { it.id in byDocument }
                 LazyVerticalGrid(GridCells.Adaptive(120.dp),Modifier.weight(1f,fill=false),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    if(allPages!=null && (if(choosingDocument) visible.isEmpty() else pages.isEmpty())) item(span={ GridItemSpan(maxLineSpan) }) { Text(if(choosingDocument) (if(pdfOnly) "No PDFs available. Import a PDF from Home." else "No documents with pages available.") else "No pages available",Modifier.padding(vertical=24.dp)) }
+                    if(allPages!=null && visible.isEmpty()) item(span={ GridItemSpan(maxLineSpan) }) { Text(if(choosingDocument) (if(pdfOnly) "No PDFs available. Import a PDF from Home." else "No documents with pages available.") else if (source == FolioSource.SCANS) "No scans or images in Folio yet. Scan a page or select files from storage." else "No pages available",Modifier.padding(vertical=24.dp)) }
                     if(documentId.isEmpty()) items(visible,key={ it.id }) { doc ->
-                        val docPages=pages.filter { it.documentId==doc.id }.sortedBy { it.position }
+                        val docPages=byDocument[doc.id].orEmpty().sortedBy { it.position }
                         val count=docPages.count { it.id in selectedIds }; val whole=if(choosingDocument) selectedDocument==doc.id else count==docPages.size
                         Column(Modifier.semantics { this.selected=whole }) {
                             Surface(onClick={ if(choosingDocument) selectedDocument=doc.id else documentId=doc.id },shape=MaterialTheme.shapes.small,color=if(whole) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,border=BorderStroke(if(whole) 2.dp else 1.dp,if(whole) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),modifier=Modifier.semantics { contentDescription="Open Folio document ${doc.title}"; this.selected=whole }) {
@@ -73,10 +96,10 @@ internal fun FolioPageChooser(model:LibraryViewModel,single:Boolean,dismiss:()->
                             }
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 if(!single && !choosingDocument) Checkbox(whole,{ checked -> selectedIds=if(checked) selectedIds+docPages.map { it.id }.filter { it !in selectedIds } else selectedIds-docPages.map { it.id }.toSet() },Modifier.semantics { contentDescription="Select whole document ${doc.title}" })
-                                Column(Modifier.weight(1f)) { Text(doc.title,Modifier.clickable { if(choosingDocument) selectedDocument=doc.id else documentId=doc.id },style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis); Text(if(choosingDocument) "${doc.pageCount} pages" else if(count==0) "${docPages.size} pages" else if(whole) "All ${docPages.size} pages" else "$count pages selected",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                                Column(Modifier.weight(1f)) { Text(doc.title,Modifier.clickable { if(choosingDocument) selectedDocument=doc.id else documentId=doc.id },style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis); Text(if(choosingDocument) pageCountLabel(doc.pageCount) else if(count==0 || docPages.size==1) pageCountLabel(docPages.size) else if(whole) "All ${docPages.size} pages" else pageCountLabel(count)+" selected",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
-                    } else items(pages.filter { it.documentId==documentId }.sortedBy { it.position },key={ it.id }) { page ->
+                    } else items(byDocument[documentId].orEmpty().sortedBy { it.position },key={ it.id }) { page ->
                         val position=selected.indexOfFirst { it.pageId==page.id }; val checked=position>=0
                         Column(Modifier.semantics { this.selected=checked }) {
                             Surface(onClick={ selectedIds=togglePageChoice(selected,FolioPageChoice(page.documentId,page.id),single).map { it.pageId } },shape=MaterialTheme.shapes.small,color=if(checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,border=BorderStroke(if(checked) 2.dp else 1.dp,if(checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),modifier=Modifier.semantics { contentDescription="Choose Folio ${page.label()}"; this.selected=checked }) {
@@ -91,8 +114,8 @@ internal fun FolioPageChooser(model:LibraryViewModel,single:Boolean,dismiss:()->
                 }
                 HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.6f))
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text(if(choosingDocument) (if(selectedDocument.isEmpty()) (if(pdfOnly) "Select a PDF" else "Select a document") else if(pdfOnly) "1 PDF selected" else "1 document selected") else "${selected.size} ${if(single) "page" else "pages"} selected",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
-                    Button(onClick={ if(choosingDocument) selectDocument?.invoke(selectedDocument) else accept(selected) },enabled=!busy && (if(choosingDocument) selectedDocument.isNotEmpty() else selected.isNotEmpty() && selected.size<=500),modifier=Modifier.heightIn(min=48.dp)) { Text(if(choosingDocument) (if(pdfOnly) "Open PDF" else "Use document") else if(single) "Use selected page" else "Continue") }
+                    Text(if(choosingDocument) (if(selectedDocument.isEmpty()) (if(pdfOnly) "Select a PDF" else "Select a document") else if(pdfOnly) "1 PDF selected" else "1 document selected") else pageCountLabel(selected.size)+" selected",Modifier.weight(1f),style=MaterialTheme.typography.labelLarge)
+                    Button(onClick={ if(choosingDocument) selectDocument?.invoke(selectedDocument) else accept(selected) },enabled=!busy && (if(choosingDocument) visible.any { it.id == selectedDocument } else selected.isNotEmpty() && selected.size<=500),modifier=Modifier.heightIn(min=48.dp)) { Text(if(choosingDocument) (if(pdfOnly) "Open PDF" else "Use document") else if(single) "Use selected page" else "Continue") }
                 }
                 if(selected.size>500) Text("Select at most 500 pages.",color=MaterialTheme.colorScheme.error)
             }

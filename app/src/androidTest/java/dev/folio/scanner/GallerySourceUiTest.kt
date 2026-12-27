@@ -140,6 +140,42 @@ class GallerySourceUiTest {
             assertEquals(90,utility.pages(id)[0].rotation);assertArrayEquals(original,file.readBytes())
         } finally {runBlocking {utility.discard(id)};file.delete()}
     }
+    @Test fun generateExcludesSavedPdfsWhenStartingAndAddingPages() {
+        val file = File(context.cacheDir, "source-${UUID.randomUUID()}.pdf")
+        PdfDocument(PdfWriter(file)).use { it.addNewPage() }
+        val pdf = runBlocking { repo.importPdf(file, "Saved example", utility.engine) }
+        val scan = runBlocking { repo.create("Paper example") }
+        var session = ""
+        try {
+            page(scan, 0)
+            val pending = utility.pending().toSet()
+            compose.onNodeWithText("PDF workspace").performClick()
+            for (entry in listOf("Generate PDF", "Add pages")) {
+                waitText(entry)
+                compose.onNodeWithText(entry).performScrollTo().performClick()
+                compose.onNodeWithText("Folio Documents").performClick()
+                waitDescription("Open Folio document Paper example")
+                compose.onNodeWithContentDescription("Open Folio document Saved example").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Select whole document Saved example").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Select whole document Paper example").performClick()
+                compose.onNodeWithText("1 page selected").assertIsDisplayed()
+                capture(if (session.isEmpty()) "generate-start" else "generate-add")
+                if (session.isEmpty()) {
+                    compose.onNodeWithText("Continue").performClick()
+                    waitText("Output filename")
+                    session = utility.pending().single { it !in pending }
+                } else compose.onNodeWithContentDescription("Close Folio selection").performClick()
+            }
+        } finally {
+            runBlocking {
+                if (session.isNotEmpty()) utility.discard(session)
+                repo.purgeForTest(pdf)
+                repo.purgeForTest(scan)
+            }
+            file.delete()
+        }
+    }
+
     @Test fun splitMergeEditAndRasterOfferOnlyFolioPdfs() {
         val source=File(context.cacheDir,"tools-${UUID.randomUUID()}.pdf")
         PdfDocument(PdfWriter(source)).use {p ->repeat(2) {p.addNewPage()}}
@@ -180,10 +216,13 @@ class GallerySourceUiTest {
             compose.onNodeWithContentDescription("Close Folio selection").performClick()
             compose.onNodeWithText("Generate PDF",substring=false).performScrollTo().performClick()
             compose.onNodeWithText("Folio Documents",substring=false).performClick()
-            waitDescription("Open Folio document Source PDF")
-            compose.onNodeWithContentDescription("Open Folio document Source scan").assertExists()
-            compose.onNodeWithContentDescription("Select whole document Source PDF").performClick()
-            compose.onNodeWithText("2 pages selected").assertIsDisplayed();capture("generate-mixed")
+            waitDescription("Open Folio document Source scan")
+            compose.onNodeWithContentDescription("Open Folio document Source PDF").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Select whole document Source PDF").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Select whole document Source scan").performClick()
+            compose.onNodeWithText("1 page selected").assertIsDisplayed()
+            compose.onNodeWithText("Continue").assertIsEnabled()
+            capture("generate-scans")
             compose.onNodeWithContentDescription("Close Folio selection").performClick()
             assertEquals(2,runBlocking {repo.dao.pages(pdf).size});assertEquals(1,runBlocking {repo.dao.pages(scan).size})
         } finally {runBlocking {sessions.forEach {utility.discard(it)};repo.purgeForTest(pdf);repo.purgeForTest(scan)};source.delete()}

@@ -544,7 +544,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
         if(analysis) FolioPageChooser(model,false,{chooseManaged=false},selectDocument=::acceptFolio) {}
         else ManagedPdfChooser(model,{chooseManaged=false},::acceptFolio)
     }
-    if(chooseDocs) FolioPageChooser(model,false,{ if(!busy) chooseDocs=false }) { selected ->
+    if(chooseDocs) FolioPageChooser(model,false,{ if(!busy) chooseDocs=false },source=FolioSource.SCANS) { selected ->
         model.run {
             chooseDocs=false
             compositionReady(utility.addInputs(sessionId,pages=selected))
