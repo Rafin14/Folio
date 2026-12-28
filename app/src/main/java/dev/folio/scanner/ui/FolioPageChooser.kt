@@ -1,6 +1,5 @@
 package dev.folio.scanner.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -63,17 +62,22 @@ internal fun FolioPageChooser(model:LibraryViewModel,single:Boolean,dismiss:()->
     var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val selected=selectedIds.mapNotNull { id -> byId[id]?.let { FolioPageChoice(it.documentId,id) } }
     val document=documents.find { it.id==documentId }
-    BackHandler { if(documentId.isNotEmpty()) documentId="" else dismiss() }
     val windowHeight=LocalWindowInfo.current.containerSize.height
     val maximumHeight=with(LocalDensity.current) { windowHeight.toDp()*.76f }
-    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+    // Back is dispatched to the dialog window before the activity. Keep selections
+    // when stepping back to the document grid and reserve Close for exiting directly.
+    Dialog(onDismissRequest = {
+        if (!busy) {
+            if (documentId.isNotEmpty()) documentId = "" else dismiss()
+        }
+    }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         FolioWindowBlur()
         Surface(Modifier.widthIn(max=620.dp).fillMaxWidth(.90f).heightIn(max=maximumHeight),shape=MaterialTheme.shapes.large,
             color=MaterialTheme.colorScheme.surfaceContainer.copy(alpha=LocalFolioBlur.current.opacity(.97f,.85f)),
             border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant.copy(alpha=.65f)),tonalElevation=2.dp) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    if(documentId.isNotEmpty()) IconButton(onClick={ documentId="" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back to Folio documents") }
+                    if(documentId.isNotEmpty()) IconButton(onClick={ documentId="" }, enabled = !busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back to Folio documents") }
                     Text(document?.title ?: if(choosingDocument) (if(pdfOnly) "Folio PDFs" else "Folio Documents") else if(single) "Choose Folio page" else "Generate PDF",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
                     IconButton(onClick=dismiss,enabled=!busy) { Icon(Icons.Outlined.Close,"Close Folio selection") }
                 }

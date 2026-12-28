@@ -28,7 +28,17 @@ import org.json.JSONObject
 
 data class BackupState(val email:String="",val automatic:Boolean=false,val wifiOnly:Boolean=true,
     val status:String="Not connected",val lastBackup:Long=0,val pending:Int=0,val error:String="",val done:Int=0,val total:Int=0,val running:Boolean=false,val recoverable:Boolean=false,val backupUnlocked:Boolean=false)
-data class RestorePreview(val remoteId:String,val checksum:String,val manifest:BackupManifest,val rootId:String="")
+data class RestorePreview(val remoteId:String,val checksum:String,val manifest:BackupManifest,val rootId:String="") {
+    internal fun selection(epoch: String) = RestoreSelection(remoteId, checksum, rootId, epoch,
+        manifest.documents.size, manifest.pages.size, manifest.createdAt)
+}
+
+/** Safe to retain across Activity recreation. The worker re-downloads and verifies
+ * the selected manifest by checksum. Never save a manifest or its OCR in a Bundle. */
+internal data class RestoreSelection(
+    val remoteId: String, val checksum: String, val rootId: String, val epoch: String,
+    val documentCount: Int, val pageCount: Int, val createdAt: Long
+) : java.io.Serializable
 
 /** Protects resumable upload capability URLs at rest; OAuth tokens never enter local storage. */
 class UploadSessionVault {
@@ -171,10 +181,9 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
             return
         }
         val snapshot=documents.librarySnapshot(); val fingerprint=BackupPlanner.fingerprint(snapshot)
-        var pending=0
-        snapshot.documents.forEach { doc ->
-            val hash=BackupPlanner.documentFingerprint(snapshot,doc)
-            if(dao.backupRecord("$email:document:${doc.id}")?.hash!=hash) pending++
+        val previous = dao.backupRecords("$email:document:").associate { it.key to it.hash }
+        val pending = BackupPlanner.documentFingerprints(snapshot).count { (id, hash) ->
+            previous["$email:document:$id"] != hash
         }
         val changed=fingerprint!=prefs.getString("lastFingerprint","")
         if(!isCurrent(expected)) return
@@ -264,7 +273,15 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
         }
         update { putInt("backupDataVersion",2) }; return enqueueJob(prepare(false))
     }
-    fun restore(preview:RestorePreview):UUID { check(!cloudBarrier) { "Cloud deletion superseded this restore. Find a new backup after deletion is resolved." }; return enqueueJob(prepare(false,preview)) }
+    internal suspend fun findRestoreSelection(): RestoreSelection? {
+        val expected = epoch()
+        return discover()?.selection(expected)
+    }
+
+    internal fun restore(preview: RestoreSelection): UUID {
+        check(!cloudBarrier) { "Cloud deletion superseded this restore. Find a new backup after deletion is resolved." }
+        return enqueueJob(prepareSelection(false, preview))
+    }
     suspend fun retry():UUID {
         check(!cloudBlocked()) { "Cloud deletion superseded interrupted backup jobs." }
         val previous=prefs.getString("operation","").orEmpty()
@@ -279,12 +296,17 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
     private fun job(id:String):File { BackupManifest.uuid(id); return File(context.filesDir,"drive-jobs/$id") }
     private fun stored(file:File)=file.exists() || File(file.path+".bak").exists()
     private fun readJson(file:File)=JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8))
-    internal fun prepare(automatic:Boolean,preview:RestorePreview?=null):String {
+    internal fun prepare(automatic:Boolean,preview:RestorePreview?=null):String =
+        prepareSelection(automatic, preview?.selection(epoch()))
+
+    private fun prepareSelection(automatic: Boolean, preview: RestoreSelection?): String {
+        val expected = epoch()
+        check(preview == null || preview.epoch == expected) { "Account changed. Find the backup again." }
         if(preview==null) requireBackupUnlocked()
         check(state.value.email.isNotEmpty()) { "Connect Google Account first." }
         check(!cloudBarrier) { "Cloud deletion is pending or purged. Explicit Back Up Now is required after completion." }
         val id=UUID.randomUUID().toString(); val dir=job(id).apply { mkdirs() }
-        val request=JSONObject().put("epoch",epoch()).put("email",state.value.email).put("automatic",automatic)
+        val request=JSONObject().put("epoch",expected).put("email",state.value.email).put("automatic",automatic)
             .put("type",if(preview==null) "backup" else "restore").put("remoteId",preview?.remoteId.orEmpty()).put("checksum",preview?.checksum.orEmpty()).put("rootId",preview?.rootId.orEmpty())
         atomicWrite(File(dir,"request.json"),request.toString().toByteArray())
         return id
@@ -475,6 +497,7 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
             require(hashFile(manifestFile)==request.getString("checksum")) { "The backup changed after confirmation. Find it again before restoring." }
             val deleted=dao.driveDeletions().filter { (it.key.startsWith("$email:delete:") || it.key.startsWith("local:delete:")) }
             val manifest=BackupManifest.decode(manifestFile.readBytes()).withoutDeleted(deleted); val total=manifest.assets.size+manifest.pages.size+1; var done=0
+            documents.preflightRestore(manifest.documents, id)
             report(done,total)
             manifest.assets.forEach { asset ->
                 val target=File(dir,asset.hash)
@@ -509,7 +532,7 @@ class FolioBackupRepository @Inject constructor(@ApplicationContext private val 
                 File(dir,"pins").deleteRecursively()
                 val (manifest,origin)=documents.stageBackup(dir,id,::guard)
                 atomicWrite(File(dir,"fingerprint"),BackupPlanner.fingerprint(origin).toByteArray())
-                val docHashes=JSONObject(); origin.documents.forEach { doc -> docHashes.put(doc.id,BackupPlanner.documentFingerprint(origin,doc)) }
+                val docHashes = JSONObject(BackupPlanner.documentFingerprints(origin))
                 atomicWrite(File(dir,"document-hashes.json"),docHashes.toString().toByteArray())
                 atomicWrite(ready,manifest.encode())
             }

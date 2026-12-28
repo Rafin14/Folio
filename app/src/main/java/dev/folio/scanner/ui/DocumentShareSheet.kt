@@ -113,7 +113,10 @@ internal fun DocumentShareSheet(doc: Document, initialPages: List<Page>, model: 
     }
     val checkedIds = remember(selected) { selected.toSet() }
     var quality by rememberSaveable { mutableStateOf(PdfQuality.BALANCED) }
-    var password by remember { mutableStateOf("") }
+    var password by remember(doc.id) { mutableStateOf("") }
+    // Only the user's intent survives recreation. Never put a secret in the saved state.
+    var protectionRequested by rememberSaveable(doc.id) { mutableStateOf(false) }
+    var exportError by rememberSaveable(doc.id) { mutableStateOf<String?>(null) }
     var imageJob by remember { mutableStateOf<Job?>(null) }
     var operation by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableStateOf("") }
@@ -122,11 +125,15 @@ internal fun DocumentShareSheet(doc: Document, initialPages: List<Page>, model: 
     val waiting = operation.isNotEmpty() && job?.state?.isFinished != true
     var preparing by remember { mutableStateOf<Job?>(null) }
     fun generate(action: String) {
+        if (protectionRequested && password.isEmpty()) return
+        val secret = password
         focus.clearFocus()
+        exportError = null
+        destination = ""
+        mode = action
         preparing = model.run {
-            mode = action
             operation = model.pdfs.start(doc.id, "generate", doc.title, quality = quality,
-                password = password, selectedPages = checkedIds)
+                password = secret, selectedPages = checkedIds)
         }
     }
     fun images(tree: Uri? = null) { imageJob=model.run {
@@ -148,34 +155,57 @@ internal fun DocumentShareSheet(doc: Document, initialPages: List<Page>, model: 
         } finally { if (!shared) withContext(NonCancellable + Dispatchers.IO) { folder.deleteRecursively() } }
     } }
     val exportPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        uri?.let { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION); destination = it.toString(); generate("export") }
+        if (uri == null) {
+            operation = ""
+            mode = ""
+        } else {
+            destination = uri.toString()
+        }
     }
     val exportTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION); images(it) }
     }
-    LaunchedEffect(job?.state, operation) {
+    LaunchedEffect(job?.state, operation, destination) {
         if (job?.state == WorkInfo.State.SUCCEEDED) {
             val completed = operation
             try {
                 if (mode == "exporting") { operation = ""; dismiss() }
                 else {
                     val asset = model.pdfs.results(completed).single()
+                    check(asset.documentId == doc.id && asset.protected == protectionRequested)
                     if (mode == "share") {
                         val intent = withContext(Dispatchers.IO) { pdfShareIntent(context, asset) }
                         chooser(Intent.createChooser(intent, "Share document PDF"))
                         mode = "sent"
                         operation = ""
                     }
-                    else { mode = "exporting"; operation = model.pdfs.start(doc.id, "export", doc.title, listOf(asset.id), destination = destination) }
+                    else if (mode == "export") {
+                        // The picker may recreate this activity. Resume from the finished asset only.
+                        mode = "picker"
+                        exportPdf.launch(doc.title + ".pdf")
+                    } else if (mode == "picker" && destination.isNotEmpty()) {
+                        val target = Uri.parse(destination)
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.takePersistableUriPermission(target, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        }
+                        operation = model.pdfs.start(doc.id, "export", doc.title, listOf(asset.id), destination = destination)
+                        mode = "exporting"
+                    }
                 }
             } catch (cancel: CancellationException) { throw cancel }
-            catch (failure: Exception) { android.util.Log.e("Folio sharing","PDF handoff failed",failure); model.error.value = "Could not share or export PDF. Open PDF workspace to retry."; operation = "" }
+            catch (failure: Exception) {
+                android.util.Log.e("Folio sharing", "PDF handoff failed", failure)
+                exportError = "Could not send the PDF. Check storage access and try again."
+                operation = ""
+                mode = ""
+            }
         }
     }
     val handedOff = mode == "sent"
     val canEdit = !busy && !handedOff && operation.isEmpty() && initialized && (!wholeDocument || full != null)
     val canShare = canEdit && selected.isNotEmpty()
-    val passwordValid = password.isEmpty() || password.length in 4..64
+    val needsPassword = protectionRequested && password.isEmpty()
+    val passwordValid = !needsPassword && (password.isEmpty() || password.length in 4..64)
     val density = LocalDensity.current
     var controlsHeight by remember(density) { mutableIntStateOf(0) }
     val starting = busy && preparing?.isActive == true
@@ -229,14 +259,22 @@ internal fun DocumentShareSheet(doc: Document, initialPages: List<Page>, model: 
                             Text("PDF quality", style = MaterialTheme.typography.labelLarge)
                             ShareQualityChoices(quality) { quality = it }
                             OutlinedTextField(
-                                password, { password = it }, label = { Text("PDF password (optional)") },
+                                password, { password = it; protectionRequested = it.isNotEmpty() }, label = { Text("PDF password (optional)") },
                                 leadingIcon = { Icon(Icons.Outlined.Lock, null, Modifier.size(18.dp)) },
                                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                 singleLine = true, isError = !passwordValid, modifier = Modifier.fillMaxWidth(),
-                                supportingText = if (passwordValid) null else { { Text("Use 4–64 characters.") } }
+                                supportingText = when {
+                                    needsPassword -> { { Text("Re-enter the PDF password to continue.") } }
+                                    !passwordValid -> { { Text("Use 4–64 characters.") } }
+                                    else -> null
+                                }
                             )
+                            if (needsPassword) TextButton(onClick = { protectionRequested = false }) {
+                                Text("Remove password protection")
+                            }
+                            exportError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             ShareActions("Share as PDF", "Export PDF", canShare && passwordValid,
-                                share = { generate("share") }, export = { exportPdf.launch(doc.title + ".pdf") })
+                                share = { generate("share") }, export = { generate("export") })
                         }
                     }
                 }

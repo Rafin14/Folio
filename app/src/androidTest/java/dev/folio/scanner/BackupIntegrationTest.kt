@@ -62,6 +62,70 @@ class BackupIntegrationTest {
         }
     }
 
+    @Suppress("DEPRECATION")
+    @Test fun restoreSelectionFitsSavedStateAndRejectsStaleAccount() = runBlocking {
+        fixture { _, docs, backup, drive ->
+            val id = docs.create("Confirmation")
+            docs.importImage(id, ByteArrayInputStream(image(Color.BLUE, 300, 400)), detectDocument = false)
+            backup.execute(backup.prepare(false), drive)
+            val preview = drive.latest()
+            val selection = preview.selection("no-longer-active")
+            val parcel = android.os.Parcel.obtain()
+            try {
+                parcel.writeBundle(android.os.Bundle().apply { putSerializable("selection", selection) })
+                assertTrue(parcel.dataSize() < 4096)
+                parcel.setDataPosition(0)
+                val restored = parcel.readBundle(RestoreSelection::class.java.classLoader)!!
+                    .getSerializable("selection") as RestoreSelection
+                assertEquals(selection, restored)
+                assertEquals(1, restored.documentCount)
+                assertEquals(1, restored.pageCount)
+                assertTrue(runCatching { backup.restore(restored) }.exceptionOrNull()?.message.orEmpty()
+                    .contains("Account changed"))
+            } finally {
+                parcel.recycle()
+            }
+        }
+    }
+
+    @Test fun driveRestoreChecksNamesBeforeDownloadAndAgainAtCommit() = runBlocking {
+        fixture { db, docs, backup, drive ->
+            val id = docs.create("Original")
+            docs.importImage(id, ByteArrayInputStream(image(Color.BLUE, 300, 400)), detectDocument = false)
+            backup.execute(backup.prepare(false), drive)
+            val preview = drive.latest()
+            val operation = backup.prepare(false, preview)
+            var downloads = 0
+            val counted = object : DriveStore by drive {
+                override suspend fun download(id: String, target: File, limit: Long) {
+                    if (id != preview.remoteId) downloads++
+                    drive.download(id, target, limit)
+                }
+            }
+            suspend fun checkConflict() {
+                val failure = runCatching { backup.execute(operation, counted) }.exceptionOrNull()
+                assertTrue(failure?.message.orEmpty().contains("Rename the existing document"))
+                assertEquals(1, db.documents().allDocuments().size)
+                assertNull(db.documents().backupRecord("restore:$operation"))
+            }
+            checkConflict()
+            assertEquals(0, downloads)
+            docs.rename(id, "Local")
+            val failure = runCatching {
+                backup.execute(operation, counted) { done, _ ->
+                    if (done == 1) docs.rename(id, "ORIGINAL")
+                }
+            }.exceptionOrNull()
+            assertTrue(downloads > 0)
+            assertTrue(failure?.message.orEmpty().contains("Rename the existing document"))
+            assertEquals(1, db.documents().allDocuments().size)
+            assertNull(db.documents().backupRecord("restore:$operation"))
+            docs.rename(id, "Local")
+            backup.execute(operation, counted)
+            assertEquals(2, db.documents().allDocuments().size)
+        }
+    }
+
     @Test fun unchangedBackupsReuseManifestAndRetentionSurvivesInterruptionWithoutDeletingAssets()=runBlocking {
         fixture { db,docs,backup,drive ->
             val id=docs.create("Retention fixture")

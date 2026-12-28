@@ -8,9 +8,9 @@
 
 </div>
 
-## [Folio 2.2.14](https://github.com/Rafin14/Folio/releases/tag/v2.2.14)
+## [Folio 2.2.15](https://github.com/Rafin14/Folio/releases/tag/v2.2.15)
 
-Generate PDFs from scans and images in Folio. To combine existing library PDFs, use Merge PDF. [See what changed and how to update](CHANGELOG.md).
+This update fixes password-protected PDF exports and improves folder search, page selection, printing and backups. [See what changed and how to update](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 

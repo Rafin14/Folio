@@ -89,7 +89,16 @@ class PdfRepository @Inject constructor(@ApplicationContext val context: Context
                 require(pdfs.isNotEmpty() && pdfs.size <= 50) { "Choose up to 50 PDFs." }
                 val sources = JSONArray()
                 pdfs.forEachIndexed { index, pdf ->
-                    val file = File(dir, "source-$index.pdf"); snapshotResult(pdf, file)
+                    val file = File(dir, "source-$index.pdf")
+                    val asset = snapshotResult(pdf, file)
+                    // Export copies the finished bytes, including existing PDF protection.
+                    // Only page transformations need to open the PDF.
+                    if (kind == "export") {
+                        require(pdfs.size == 1 && asset.documentId == document && file.length() > 0)
+                        require(destination.isNotBlank() && selection.isEmpty() && rotations.isEmpty())
+                        sources.put(JSONObject().put("file", file.path).put("pages", JSONArray()).put("rotations", JSONArray()))
+                        return@forEachIndexed
+                    }
                     val count = engine.count(file, sourcePassword)
                     val pages = if (pdfs.size == 1) pageSelection(selection, count) else (1..count).toList()
                     val angles = if (rotations.isEmpty()) List(pages.size) { 0 } else rotations.also { require(it.size == pages.size) }

@@ -65,13 +65,18 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
     var exportIds by rememberSaveable {mutableStateOf(emptyList<String>())}
     var message by remember {mutableStateOf("")}
     val busy by model.busy.collectAsStateWithLifecycle()
-    val selection=selectedIds.filter {key ->pages.any {it.id==key}}
-    fun toggle(key:String) {selectedIds=if(key in selection) selection-key else selection+key}
+    val available = remember(pages) { pages.mapTo(HashSet<String>(pages.size)) { it.id } }
+    val selection = remember(available, selectedIds) {
+        selectedIds.filterTo(linkedSetOf()) { it in available }
+    }
+    fun toggle(key: String) {
+        selectedIds = if (key in selection) selection.toList() - key else selection.toList() + key
+    }
     val destination=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) {uri ->if(uri!=null) model.run {
         val file=model.utility.snapshotEdited(id,exportIds.takeIf {it.isNotEmpty()}?.toSet())
         try {withContext(Dispatchers.IO) {model.utility.publishOutput(file,uri)};message="PDF export verified"} finally {file.delete()}
     }}
-    fun output(print:Boolean) {val ids=selectedIds.takeIf {it.isNotEmpty()}?.toSet();model.run {
+    fun output(print:Boolean) {val ids=selection.takeIf {it.isNotEmpty()};model.run {
         val file=model.utility.snapshotEdited(id,ids)
         var handedOff=false
         try {
@@ -135,7 +140,7 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
         }
     }
     BackHandler {if(selection.isNotEmpty()) selectedIds=emptyList() else if(!busy && !saving) back()}
-    val backdrop = rememberDockBackdrop(true, sampleScale = .5f)
+    val backdrop = rememberGalleryBackdrop(gridState)
     val pageDetails = "${pages.size} pages · ${if(managed) "Folio PDF" else "Device PDF"}"
     val save = saveToFolio.takeIf { selection.isEmpty() }
     val saveLabel = if (saving) "Saving…" else "Save to Folio"
@@ -208,7 +213,7 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
                     modifier=Modifier.weight(1f).heightIn(min=48.dp),contentPadding=padding,colors=secondary) {
                     Icon(Icons.Outlined.Share,null,Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Share")
                 }
-                OutlinedButton(onClick={message="";exportIds=selectedIds;destination.launch(pdfFileStem(title)+if(selectedIds.isEmpty()) ".pdf" else " selected.pdf")},
+                OutlinedButton(onClick={message="";exportIds=selection.toList();destination.launch(pdfFileStem(title)+if(selection.isEmpty()) ".pdf" else " selected.pdf")},
                     enabled=!busy && !saving,modifier=Modifier.weight(1f).heightIn(min=48.dp),contentPadding=padding,colors=secondary) {
                     Icon(Icons.Outlined.SaveAlt,null,Modifier.size(18.dp)); Spacer(Modifier.width(5.dp)); Text("Export")
                 }
@@ -217,7 +222,7 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
     }}) {padding ->
         if (searchMatch && !firstPreviews.ready) DestinationLoading("Loading PDF pages", Modifier.fillMaxSize().padding(padding))
         else ReorderablePageGrid(
-            gridState, ordered.map { it.id }, padding.calculateBottomPadding(),
+            gridState, remember(ordered) { ordered.map { it.id } }, padding.calculateBottomPadding(),
             Modifier.fillMaxSize().dockContentPadding(padding, true, underHeader = true)
                 .then(backdrop?.source ?: Modifier).padding(horizontal = 16.dp),
             enabled = selection.isEmpty() && !busy,

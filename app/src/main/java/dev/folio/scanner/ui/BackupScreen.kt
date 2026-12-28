@@ -42,7 +42,7 @@ fun BackupScreen(repository:FolioBackupRepository,back:()->Unit) {
     var pendingEmail by rememberSaveable { mutableStateOf("") }
     var inspecting by rememberSaveable { mutableStateOf(false) }
     var confirmation by rememberSaveable { mutableStateOf("") }
-    var preview by remember { mutableStateOf<RestorePreview?>(null) }
+    var preview by rememberSaveable { mutableStateOf<RestoreSelection?>(null) }
     fun action(block:suspend()->Unit) { scope.launch {
         busy=true; error=""
         try { block() } catch(cancel:CancellationException) { throw cancel }
@@ -111,7 +111,7 @@ fun BackupScreen(repository:FolioBackupRepository,back:()->Unit) {
                     TextButton(onClick=repository::cancel) { Text("Cancel and pause backup") }
                 } else {
                     Button(onClick={ confirmation="manual" },enabled=!busy && state.backupUnlocked && (!cloudBlocked || cloudPurge?.state=="cloud-purged"),modifier=Modifier.fillMaxWidth()) { Text("Back Up Now") }
-                    OutlinedButton(onClick={ action { preview=repository.discover(); confirmation=if(preview==null) "" else "restore" } },enabled=!busy && !cloudBlocked,modifier=Modifier.fillMaxWidth()) { Text("Find backup to restore") }
+                    OutlinedButton(onClick={ action { preview=repository.findRestoreSelection(); confirmation=if(preview==null) "" else "restore" } },enabled=!busy && !cloudBlocked,modifier=Modifier.fillMaxWidth()) { Text("Find backup to restore") }
                     if(state.recoverable && !state.error.contains("Reconnect",ignoreCase=true)) TextButton(onClick={ action { withContext(Dispatchers.IO) { repository.retry() } } },enabled=!busy) { Text("Retry interrupted operation") }
                 }
                 TextButton(onClick={ confirmation="disconnect" },enabled=!busy) { Text("Disconnect Google Account") }
@@ -141,7 +141,7 @@ fun BackupScreen(repository:FolioBackupRepository,back:()->Unit) {
         FolioDialog(onDismissRequest={ confirmation=""; preview=null },title={ Text(when(mode) { "automatic" -> "Enable automatic backup?"; "manual" -> "Back up your Folio library?"; "disconnect" -> "Disconnect Google Account?"; else -> "Restore this backup?" }) },text={ Text(when(mode) {
             "automatic","manual" -> "Upload all saved documents, retained originals, edited images, stored extracted text, folders and Recycle Bin to ${state.email}. Future changes upload automatically only if you enable automatic backup."
             "disconnect" -> "Backups will stop. Local documents and the existing Drive backup will be kept."
-            else -> preview!!.let { "${it.manifest.documents.size} documents · ${it.manifest.pages.size} pages\n${DateFormat.getDateTimeInstance().format(Date(it.manifest.createdAt))}\n\nAll files are validated first. Existing local documents are kept. Active document names must be unique; rename a conflicting local document before restoring." }
+            else -> preview!!.let { "${it.documentCount} documents · ${it.pageCount} pages\n${DateFormat.getDateTimeInstance().format(Date(it.createdAt))}\n\nAll files are validated first. Existing local documents are kept. Active document names must be unique; rename a conflicting local document before restoring." }
         }) },confirmButton={ TextButton(onClick={
             val selected=preview; confirmation=""; preview=null
             action { withContext(Dispatchers.IO) { when(mode) {

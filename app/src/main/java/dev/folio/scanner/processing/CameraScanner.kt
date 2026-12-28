@@ -124,10 +124,19 @@ class CameraScanner(private val context: Context, private val pipeline: ImagePip
         return true
     }
 
-    fun torch(enabled: Boolean, failure: (String) -> Unit) {
-        val current = camera ?: return
-        if (!current.cameraInfo.hasFlashUnit()) { failure("This camera has no torch."); return }
-        current.cameraControl.enableTorch(enabled)
+    val flashAvailable get() = camera?.cameraInfo?.hasFlashUnit() == true
+
+    fun torch(enabled: Boolean, complete: (Boolean, Boolean) -> Unit) {
+        val current = camera
+        if (current == null || !flashAvailable) return complete(false, false)
+        val ticket = generation
+        val request = current.cameraControl.enableTorch(enabled)
+        request.addListener({
+            if (closed || generation != ticket) return@addListener
+            val success = runCatching { request.get() }.isSuccess
+            val actual = if (success) enabled else current.cameraInfo.torchState.value == TorchState.ON
+            complete(actual, success)
+        }, main)
     }
     fun capture(file: File, rotation: Int, done: (File) -> Unit, failure: (String) -> Unit) {
         val current = capture ?: run { failure("Camera is still starting. Try again."); return }

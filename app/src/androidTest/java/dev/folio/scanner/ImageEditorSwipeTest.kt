@@ -20,6 +20,40 @@ import java.io.*
 
 class ImageEditorSwipeTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+    @Test fun printingEditedPageRequiresExplicitSaveAndHonorsCancellation() {
+        lateinit var model: LibraryViewModel
+        compose.runOnUiThread { model = ViewModelProvider(compose.activity)[LibraryViewModel::class.java] }
+        val doc = runBlocking { model.repository.create("Print rotation check") }
+        try {
+            val bitmap = Bitmap.createBitmap(400, 620, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) }
+            val bytes = ByteArrayOutputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it); it.toByteArray() }
+            bitmap.recycle()
+            val pageId = runBlocking {
+                model.repository.acceptDraft(model.repository.stageScan(doc, bytes.inputStream()), Enhancement(), 0)
+                model.repository.dao.pages(doc).single().id
+            }
+            compose.activityRule.scenario.onActivity { activity ->
+                activity.setContent { FolioTheme("Light") { PageEditor(pageId, model, {}, {}) } }
+            }
+            fun ready() = compose.waitUntil(30000) {
+                compose.onAllNodes(hasText("Save") and isEnabled()).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodes(hasContentDescription("Print document") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            ready()
+            compose.onNodeWithText("Rotate").performScrollTo().performClick()
+            ready()
+            compose.onNodeWithContentDescription("Print document").performClick()
+            compose.onNodeWithText("Save before printing?").assertIsDisplayed()
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals(0, runBlocking { model.repository.dao.page(pageId)!!.rotation })
+            compose.onNodeWithContentDescription("Print document").performClick()
+            compose.onNodeWithText("Save and print").performClick()
+            compose.waitUntil(30000) { compose.onAllNodesWithText("All selected pages (1)").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(90, runBlocking { model.repository.dao.page(pageId)!!.rotation })
+            compose.onNodeWithText("Close").performClick()
+        } finally { runBlocking { model.repository.purgeForTest(doc) } }
+    }
+
     @Test fun navigationSavesEditsStopsAtBoundsAndYieldsToZoomAcrossThemes() {
         lateinit var model:LibraryViewModel
         compose.runOnUiThread {model=ViewModelProvider(compose.activity)[LibraryViewModel::class.java]}

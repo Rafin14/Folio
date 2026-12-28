@@ -52,7 +52,8 @@ class DocumentRepository @Inject constructor(
     }
     suspend fun librarySnapshot(): LibrarySnapshot = database.withTransaction {
         val pages=dao.allPages()
-        LibrarySnapshot(dao.allFolders(), dao.allDocuments(), pages,dao.allOcr().filter { o -> pages.any { it.id==o.pageId } })
+        val pageIds = pages.mapTo(hashSetOf()) { it.id }
+        LibrarySnapshot(dao.allFolders(), dao.allDocuments(), pages, dao.allOcr().filter { it.pageId in pageIds })
     }
     /** Open at most two immutable assets under the lock; copy outside it. Open descriptors survive unlink. */
     suspend fun pinBackup(target: File): Pair<LibrarySnapshot, LibrarySnapshot> = withContext(Dispatchers.IO) {
@@ -99,6 +100,20 @@ class DocumentRepository @Inject constructor(
             }
             snapshot to snapshot.copy(pages=pinned,documents=snapshot.documents.map { if(it.pdfRevision==0L) it.copy(pdfHash="") else it })
     }
+    /** Check before transferring files, then again under the publication lock. A committed
+     * operation may resume to finish its Drive receipts without importing its own pages twice. */
+    internal suspend fun preflightRestore(incoming: List<Document>, operation: String) {
+        if (dao.backupRecord("restore:$operation")?.state == "complete") return
+        val names = java.util.TreeSet(String.CASE_INSENSITIVE_ORDER)
+        dao.allDocuments().filter { it.trashedAt == null && !it.deleting }.forEach { names.add(it.title.trim()) }
+        val conflicts = incoming.filter { it.trashedAt == null && !names.add(it.title.trim()) }
+        require(conflicts.isEmpty()) {
+            val examples = conflicts.take(3).joinToString { "“${it.title}”" }
+            val more = if (conflicts.size > 3) " and ${conflicts.size - 3} more" else ""
+            "Document names already in use: $examples$more. Rename the existing document before restoring this backup."
+        }
+    }
+
     /** All assets and thumbnails must be validated before this bounded, atomic publication. */
     suspend fun mergeBackup(manifest: dev.folio.scanner.backup.BackupManifest, stage: File, operation: String,
                             remote: Boolean = true): Int = mutation.withLock {
@@ -118,12 +133,7 @@ class DocumentRepository @Inject constructor(
                 }
             }
             fun mapped(type:String,id:String)=plan.getJSONObject(type).getString(id).also { dev.folio.scanner.backup.BackupManifest.uuid(it) }
-            val names=dao.allDocuments().filter { it.trashedAt==null }.toMutableList()
-            manifest.documents.filter { it.trashedAt==null }.forEach { doc ->
-                val problem=documentNameConflict(doc.title,names)
-                require(problem==null) { problem.orEmpty()+" Rename the existing document before restoring this backup." }
-                names+=doc
-            }
+            preflightRestore(manifest.documents, operation)
             val documents=manifest.documents.map { doc ->
                 val id=mapped("documents",doc.id)
                 require(dao.document(id)==null) { "Restore destination changed. Retry with a new restore operation." }
@@ -148,11 +158,12 @@ class DocumentRepository @Inject constructor(
                 p.copy(id=id,documentId=doc,originalImageUri=original,
                     processedImageUri=if(entry.original==entry.processed) original else asset("processed/${p.id}.source"),thumbnailUri=asset("thumbnails/${p.id}.jpg"))
             }
+            val pagesById = pages.associateBy { it.id }
             database.withTransaction {
                 manifest.folders.forEach { folder -> val id=mapped("folders",folder.id); val existing=dao.folder(id)
                     require(existing==null || existing.name==folder.name) { "Restore folder conflicts with local data." }; if(existing==null) dao.save(folder.copy(id=id)) }
                 documents.forEach { dao.save(it) }; pages.forEach { dao.save(it) }
-                manifest.ocr.forEach { r -> val p=pages.first { it.id==mapped("pages",r.pageId) }
+                manifest.ocr.forEach { r -> val p=pagesById.getValue(mapped("pages",r.pageId))
                     dao.save(r.copy(pageId=p.id,status=if(dev.folio.scanner.ocr.validOcr(r,p)) "complete" else "outdated")) }
                 dao.save(BackupRecord(receipt,manifest.id,"",documents.size.toLong(),System.currentTimeMillis(),"complete"))
             }

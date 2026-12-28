@@ -154,6 +154,9 @@ internal fun PdfUtility.writeComposition(dir:File, draft:JSONObject, output:File
 }
 
 internal suspend fun PdfUtility.compositionThumbnail(id: String, row: CompositionPage) =
-    withSessionResources(id) { withContext(Dispatchers.IO) {
-        engine.renderSourcePage(row.file(folder(id,false)),row.page,320)
-    } }
+    withContext(Dispatchers.IO) {
+        // Release the session lock on the worker before resuming the caller on Main.
+        withSessionResources(id) {
+            engine.renderSourcePage(row.file(folder(id, false)), row.page, 320)
+        }
+    }

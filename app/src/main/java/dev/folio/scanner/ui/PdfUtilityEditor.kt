@@ -82,8 +82,15 @@ internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:Lib
     val context=LocalContext.current
     val devicePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) model.run {
         val file=File(utility.folder(id),"replace-${UUID.randomUUID()}.input"); utility.copy(uri,file)
-        val pdf=withContext(Dispatchers.IO) { file.inputStream().use { input -> val header=ByteArray(1024); val n=input.read(header); n>0 && String(header,0,n,Charsets.ISO_8859_1).contains("%PDF-") } }
-        if(pdf || context.contentResolver.getType(uri)=="application/pdf") replacementPdf=file.path else stage(file)
+        val pdf = withContext(Dispatchers.IO) {
+            val headerMatches = file.inputStream().use { input ->
+                val header = ByteArray(1024)
+                val n = input.read(header)
+                n > 0 && String(header, 0, n, Charsets.ISO_8859_1).contains("%PDF-")
+            }
+            headerMatches || context.contentResolver.getType(uri).equals("application/pdf", true)
+        }
+        if (pdf) replacementPdf = file.path else stage(file)
     } }
     val current=pages.getOrNull(pager.currentPage.coerceAtMost(pages.lastIndex)) ?: return
     BackHandler(enabled=scan || replacementFile.isNotEmpty() || replacementPdf.isNotEmpty()) { if(scan) scan=false else if(replacementPdf.isNotEmpty()) replacementPdf="" else replacementFile="" }
@@ -222,4 +229,3 @@ internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:Lib
     if(replace) FolioDialog(onDismissRequest={ replace=false },title={ Text("Replace this page") },text={ Column(verticalArrangement=Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick={ replace=false; devicePicker.launch(arrayOf("image/*","application/pdf")) },modifier=Modifier.fillMaxWidth()) { Text("Choose device image or PDF") }; OutlinedButton(onClick={ replace=false; scan=true },modifier=Modifier.fillMaxWidth()) { Text("Use Folio scanner") }; OutlinedButton(onClick={ replace=false; choosePage=true },modifier=Modifier.fillMaxWidth()) { Text("Choose Folio page") } } },confirmButton={ TextButton(onClick={ replace=false }) { Text("Cancel") } })
     if(choosePage) FolioPageChooser(model,true,{ choosePage=false }) { choices -> model.run { val choice=choices.single(); val snapshots=model.repository.snapshotImages(choice.documentId,File(utility.folder(id),"folio-${UUID.randomUUID()}"),setOf(choice.pageId)); copyReplacement(snapshots.single()); choosePage=false } }
 }
-

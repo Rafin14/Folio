@@ -28,6 +28,8 @@ internal fun DocumentPrintSheet(doc:Document,pages:List<Page>,model:LibraryViewM
     val jobs by remember(doc.id) { model.pdfs.jobs(doc.id) }.collectAsStateWithLifecycle(emptyList())
     var selectedMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(pages.map { it.id }) }
+    val pageIds = remember(pages) { pages.mapTo(linkedSetOf()) { it.id } }
+    val selectedSet = remember(pageIds, selected) { selected.filterTo(linkedSetOf()) { it in pageIds } }
     var operation by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     val job=jobs.firstOrNull { "operation-$operation" in it.tags }
@@ -66,13 +68,13 @@ internal fun DocumentPrintSheet(doc:Document,pages:List<Page>,model:LibraryViewM
                 Row(Modifier.fillMaxWidth().selectable(selectedMode,onClick={ selectedMode=true },role=androidx.compose.ui.semantics.Role.RadioButton),verticalAlignment=Alignment.CenterVertically) { RadioButton(selectedMode,null); Text("Selected pages") }
                 if(selectedMode) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text("${selected.count { id -> pages.any { it.id==id } }} selected",Modifier.weight(1f))
+                        Text("${selectedSet.size} selected",Modifier.weight(1f))
                         TextButton(onClick={ selected=pages.map { it.id } }) { Text("Select all") }
                         TextButton(onClick={ selected=emptyList() }) { Text("Clear all") }
                     }
                     LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         items(pages,key={ it.id }) { page -> Row(verticalAlignment=Alignment.CenterVertically) {
-                            Checkbox(page.id in selected,{ checked -> selected=if(checked) selected+page.id else selected-page.id })
+                            Checkbox(page.id in selectedSet,{ checked -> selected=if(checked) selected+page.id else selected-page.id })
                             PageThumbnail(page,model,"Print preview ${page.label()}",Modifier.size(42.dp,56.dp))
                             Text(page.label(),Modifier.padding(start=12.dp))
                         } }
@@ -80,8 +82,8 @@ internal fun DocumentPrintSheet(doc:Document,pages:List<Page>,model:LibraryViewM
                 }
                 if(pages.isEmpty()) Text("Add pages before printing.")
                 Button(onClick={ model.preparePdf {
-                    operation=model.pdfs.start(doc.id,"generate",doc.title,quality=PdfQuality.ORIGINAL,selectedPages=if(selectedMode) selected.toSet() else if(selectionOnly) pages.map { it.id }.toSet() else null)
-                } },enabled=!busy && pages.isNotEmpty() && (!selectedMode || pages.any { it.id in selected }),modifier=Modifier.fillMaxWidth()) { Text("Open Android print preview") }
+                    operation=model.pdfs.start(doc.id,"generate",doc.title,quality=PdfQuality.ORIGINAL,selectedPages=if(selectedMode) selectedSet else if(selectionOnly) pageIds else null)
+                } },enabled=!busy && pages.isNotEmpty() && (!selectedMode || selectedSet.isNotEmpty()),modifier=Modifier.fillMaxWidth()) { Text("Open Android print preview") }
             }
             if(error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error)
             TextButton(onClick=::close) { Text("Close") }

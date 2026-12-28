@@ -48,7 +48,7 @@ import java.io.File
 
 @Composable
 fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, scan: () -> Unit, edit: (String) -> Unit, replace: (String) -> Unit, pdf: () -> Unit, resume: (String) -> Unit, matchPage: String = "", documentId:String=doc?.id.orEmpty(),
-    pageStream: kotlinx.coroutines.flow.StateFlow<List<Page>?>? = null) {
+    pageStream: kotlinx.coroutines.flow.StateFlow<List<Page>?>? = null, galleryReady: () -> Unit = {}) {
     val observedPages by remember(documentId, pageStream) {
         pageStream ?: model.repository.dao.observePages(documentId)
     }.collectAsStateWithLifecycle(pageStream?.value ?: if (doc?.pageCount == 0) emptyList() else null)
@@ -74,6 +74,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
         beforeLoad = { if (it >= 0 && highlighted.isNotEmpty() && it != gridState.firstVisibleItemIndex) gridState.requestScrollToItem(it) },
         cached = { ThumbnailCache.peek(it.thumbnailUri) },
         load = { ThumbnailCache.load(it, model.repository) })
+    if (initialPreviews.ready) SideEffect { galleryReady() }
     var deleting by remember { mutableStateOf(false) }
     var filtering by remember { mutableStateOf(false) }
     var sizing by rememberSaveable { mutableStateOf(false) }
@@ -97,13 +98,20 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
             model.run { model.repository.reorder(page.documentId, ids) }
         }
     }
-    LaunchedEffect(observedPages) { if(observedPages!=null) selected=selected.filter { id -> pages.any { it.id==id } } }
+    val selectedSet = remember(selected) { selected.toSet() }
+    val scopedPages = remember(pages, selectedSet) {
+        if (selectedSet.isEmpty()) pages else pages.filter { it.id in selectedSet }
+    }
+    LaunchedEffect(observedPages, selectedSet) {
+        if (observedPages != null && selectedSet.isNotEmpty() && scopedPages.size != selectedSet.size) {
+            selected = scopedPages.map { it.id }
+        }
+    }
     androidx.activity.compose.BackHandler(selected.isNotEmpty()) { selected=emptyList() }
-    fun toggle(id:String) { selected=if(id in selected) selected-id else selected+id }
-    val scopedPages=if(selected.isEmpty()) pages else pages.filter { it.id in selected }
+    fun toggle(id:String) { selected=if(id in selectedSet) selected-id else selected+id }
     val orderChanged = remember(pages) { pages != pages.inOriginalOrder() }
     val sizesChanged = remember(pages) { pages.any { it.pageSize != "Original" } }
-    val backdrop = rememberDockBackdrop(true, sampleScale = .5f)
+    val backdrop = rememberGalleryBackdrop(gridState)
     Scaffold(topBar = {
         DocumentGlassHeader(backdrop) {
             Column {
@@ -181,7 +189,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                     Text(if (doc == null) "Return to your library." else "Your document is saved. It has no pages yet.")
                 }
             } else ReorderablePageGrid(
-                gridState, pages.map { it.id }, padding.calculateBottomPadding(),
+                gridState, remember(pages) { pages.map { it.id } }, padding.calculateBottomPadding(),
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), enabled = !busy,
                 select = ::toggle, topOverlay = padding.calculateTopPadding(),
                 drop = { ids -> model.run { model.repository.reorder(documentId, ids) } },
@@ -193,7 +201,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                     val colors = MaterialTheme.colorScheme
                     @Composable fun pageActions(modifier:Modifier=Modifier) {
                         Row(modifier,verticalAlignment=Alignment.CenterVertically) {
-                            Checkbox(page.id in selected,{ checked -> selected=if(checked) selected+page.id else selected-page.id },modifier=Modifier.semantics { contentDescription="Select ${if(page.pageName==null) "page ${page.position+1}" else page.label()}" })
+                            Checkbox(page.id in selectedSet,{ checked -> selected=if(checked) selected+page.id else selected-page.id },modifier=Modifier.semantics { contentDescription="Select ${if(page.pageName==null) "page ${page.position+1}" else page.label()}" })
                             PageCaption(page.label(), Modifier.weight(1f), grid)
                             FolioOverflowButton("Actions for ${if(page.pageName==null) "page ${page.position+1}" else page.label()}", { pageAction = page })
                         }
@@ -202,15 +210,15 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                         .clickable { highlighted=""; if(selected.isNotEmpty()) toggle(page.id) else edit(page.id) }
                         .then(if (searchMatch) Modifier.border(2.dp, colors.primary, MaterialTheme.shapes.medium)
                             .background(colors.primaryContainer, MaterialTheme.shapes.medium).padding(if (grid) 0.dp else 8.dp)
-                        else if (grid) Modifier else Modifier.border(1.dp,if(page.id in selected) colors.primary else colors.outlineVariant,MaterialTheme.shapes.medium).background(if(page.id in selected) colors.primaryContainer else colors.surfaceContainerLow,MaterialTheme.shapes.medium).padding(8.dp))) {
-                    val accent by androidx.compose.animation.animateColorAsState(if(page.id in selected || page.id==highlighted || page.id==dragTarget) MaterialTheme.colorScheme.primary.copy(alpha=.6f) else MaterialTheme.colorScheme.outlineVariant,animationSpec=tween(140),label="Search match")
+                        else if (grid) Modifier else Modifier.border(1.dp,if(page.id in selectedSet) colors.primary else colors.outlineVariant,MaterialTheme.shapes.medium).background(if(page.id in selectedSet) colors.primaryContainer else colors.surfaceContainerLow,MaterialTheme.shapes.medium).padding(8.dp))) {
+                    val accent by androidx.compose.animation.animateColorAsState(if(page.id in selectedSet || page.id==highlighted || page.id==dragTarget) MaterialTheme.colorScheme.primary.copy(alpha=.6f) else MaterialTheme.colorScheme.outlineVariant,animationSpec=tween(140),label="Search match")
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Box((if(grid) Modifier.fillMaxWidth().aspectRatio(.78f) else Modifier.size(88.dp,116.dp)).border(if(page.id in selected || dragTarget==page.id) 2.dp else 1.dp,accent,androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(if(page.id in selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow).semantics { this.selected=page.id in selected }) {
+                    Box((if(grid) Modifier.fillMaxWidth().aspectRatio(.78f) else Modifier.size(88.dp,116.dp)).border(if(page.id in selectedSet || dragTarget==page.id) 2.dp else 1.dp,accent,androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(if(page.id in selectedSet) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow).semantics { this.selected=page.id in selectedSet }) {
                         PageThumbnail(page,model,"Preview ${if(page.pageName==null) "page ${page.position + 1}" else page.label()}",Modifier.fillMaxSize().padding(4.dp), fadeIn = false, prepared = initialPreviews.bitmaps?.get(page),
                             loadPreview = initialPreviews.ready, galleryOpacity = initialPreviews.opacity)
                         if(dragTarget==page.id) Surface(Modifier.align(Alignment.BottomStart).padding(6.dp),color=MaterialTheme.colorScheme.primaryContainer,shape=MaterialTheme.shapes.small) { Text(if(draggedPage==page.id) "Moving" else "Drop here",Modifier.padding(6.dp),style=MaterialTheme.typography.labelSmall) }
 
-                        if(page.id in selected) Icon(Icons.Outlined.CheckCircle,"Selected",tint=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.TopEnd).padding(8.dp).background(MaterialTheme.colorScheme.primaryContainer,androidx.compose.foundation.shape.CircleShape))
+                        if(page.id in selectedSet) Icon(Icons.Outlined.CheckCircle,"Selected",tint=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.TopEnd).padding(8.dp).background(MaterialTheme.colorScheme.primaryContainer,androidx.compose.foundation.shape.CircleShape))
                         if (searchMatch) SearchMatchBadge(Modifier.align(Alignment.BottomCenter).padding(6.dp), compact = !grid)
                     }
                     if(!grid) pageActions(Modifier.weight(1f))
@@ -224,7 +232,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
     if (sharing && doc != null) DocumentShareSheet(doc, scopedPages, model) { sharing = false }
     if (sizing && doc != null && scopedPages.size > 1) {
         PageSizeSheet(scopedPages.first().layout(), null, 0, dismiss = { sizing = false }, pageCount = scopedPages.size, references = pages) { paper ->
-            val ids = selected.takeIf { it.isNotEmpty() }?.toSet()
+            val ids = selectedSet.takeIf { it.isNotEmpty() }
             sizing = false
             model.run { model.repository.applyPageSize(doc.id, ids, paper) }
         }
@@ -259,7 +267,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
     if(printing && doc!=null) DocumentPrintSheet(doc,scopedPages,model,selectionOnly=selected.isNotEmpty()) { printing=false }
     renaming?.let { page -> NameDialog("Rename page","Page name",page.pageName.orEmpty(),busy,{ renaming=null },optional=true) { name -> model.run { model.repository.renamePage(page.id,name); renaming=null } } }
     if (deleting && doc != null) FolioDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${selected.size} pages?") }, text = { Text("Selected pages will move to Recycle Bin. You can restore them to this document.") }, confirmButton = {
-        TextButton(colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick = { model.run { model.repository.deletePages(doc.id, selected.toSet()); selected = emptyList(); deleting = false } }) { Text("Move to Recycle Bin") }
+        TextButton(colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick = { model.run { model.repository.deletePages(doc.id, selectedSet); selected = emptyList(); deleting = false } }) { Text("Move to Recycle Bin") }
     }, dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } })
     if (filtering) {
         val edits = rememberFilterEdits(documentId)
@@ -325,11 +333,28 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
     val configValue = filters.value
     var rotation by rememberSaveable(pageId) { mutableIntStateOf(-1) }
     val config = filters.settings
-    var processing by remember(pageId) { mutableStateOf(false) }
     var failed by remember(pageId) { mutableStateOf(false) }
     var loadingSource by remember(pageId) { mutableStateOf(true) }
     var renderedInput by remember(pageId) { mutableStateOf<List<Any?>>(emptyList()) }
     val busy by model.busy.collectAsStateWithLifecycle()
+    // Correction and enhancement both allocate full-sized native buffers. Share a
+    // gate across page changes, and recycle only results never published to Compose.
+    val rendering = remember { Mutex() }
+    suspend fun render(block: suspend () -> Bitmap): Bitmap {
+        var pending: Bitmap? = null
+        try {
+            withContext(Dispatchers.Default) {
+                rendering.withLock {
+                    ensureActive()
+                    pending = block()
+                    ensureActive()
+                }
+            }
+            return requireNotNull(pending).also { pending = null }
+        } finally { pending?.recycle() }
+    }
+    var correctedInput by remember(pageId) { mutableStateOf<Pair<String, String>?>(null) }
+    var documentId by remember(initialPageId) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var hasResumed by remember { mutableStateOf(false) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -342,44 +367,66 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
             val scan = if (draft) model.repository.draft(pageId) else null
             val page = if (!draft) requireNotNull(model.repository.dao.page(pageId)) else null
             editorPage=page
+            documentId = page?.documentId
             if(!paperLoaded) { val paper=page?.layout() ?: scan?.replacement?.let { model.repository.dao.page(it)?.layout() } ?: PageLayout(); size=paper.size; fitting=paper.fit; paperWidth=paper.widthMm; paperHeight=paper.heightMm; paperLoaded=true }
             filters.initialize(page?.enhancement ?: Enhancement().encode())
             if (rotation < 0) rotation = page?.rotation ?: 0
-            source = withContext(Dispatchers.IO) {
-                model.pipeline.correct(File(scan?.original ?: page!!.originalImageUri), decodeCorners(scan?.crop ?: page!!.crop), 3200)
+            // Originals have immutable paths. Returning from a chooser or print
+            // preview needs a metadata check, not another full rectification.
+            val input = (scan?.original ?: requireNotNull(page).originalImageUri) to
+                (scan?.crop ?: requireNotNull(page).crop)
+            if (correctedInput != input) {
+                source = render { model.pipeline.correct(File(input.first), decodeCorners(input.second), 3200) }
+                correctedInput = input
             }
         } catch (cancel: CancellationException) { throw cancel }
+        catch (_: OutOfMemoryError) { failed = true; model.error.value = "Not enough memory to open this page. Close other apps and retry." }
         catch (failure: Exception) { android.util.Log.e("Folio editor", "Could not load page preview", failure); failed = true; model.error.value = "Could not open page. Return to the document and retry." }
         finally { loadingSource=false }
     }
-    val rendering=remember { Mutex() }
     val previewInput=listOf(source,configValue,rotation,layout)
     LaunchedEffect(source, configValue, rotation, layout) {
         val bitmap = source ?: return@LaunchedEffect
-        processing = true
-        try { if (preview != null) delay(150); preview = withContext(Dispatchers.Default) { rendering.withLock {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val enhanced=model.pipeline.enhance(bitmap,config,rotation.coerceAtLeast(0))
-            val result=try { model.pipeline.pageCanvas(enhanced,layout) } catch(failure:Throwable) { enhanced.recycle(); throw failure }
-            if(result!==enhanced) enhanced.recycle()
-            try { kotlinx.coroutines.currentCoroutineContext().ensureActive(); result } catch(cancel: CancellationException) { result.recycle(); throw cancel }
-        } }; renderedInput=previewInput }
+        try {
+            if (preview != null) delay(150)
+            val angle = rotation.coerceAtLeast(0)
+            preview = render {
+                val enhanced = model.pipeline.enhance(bitmap, config, angle)
+                val result = try {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    model.pipeline.pageCanvas(enhanced, layout)
+                } catch (failure: Throwable) { enhanced.recycle(); throw failure }
+                if (result !== enhanced) enhanced.recycle()
+                result
+            }
+            renderedInput = previewInput
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: OutOfMemoryError) { model.error.value = "Not enough memory for this preview. Choose a smaller image." }
         catch (_: Exception) { model.error.value = "Preview failed. Choose another filter or reopen the page." }
-        finally { processing = false }
     }
     suspend fun persistPage() {
-        model.repository.edit(pageId, enhancement = config, rotation = rotation, layout = layout,
-            sameSizeForDocument = sameSize)
+        rendering.withLock {
+            model.repository.edit(pageId, enhancement = config, rotation = rotation, layout = layout,
+                sameSizeForDocument = sameSize)
+        }
         sameSize = false
     }
     fun save() { model.run { if (draft) { val doc = model.repository.draft(pageId).documentId; model.repository.acceptDraft(pageId, config, rotation, layout); accepted?.invoke(doc) } else { persistPage(); back() } } }
-    val canSave = source != null && !busy && !loadingSource && renderedInput==previewInput
-    var editorPrinting by rememberSaveable { mutableStateOf(false) }
-    val printDocument by produceState<Document?>(null,editorPage?.documentId) { value=editorPage?.let { model.repository.dao.document(it.documentId) } }
-    val printPages by remember(editorPage?.documentId) { editorPage?.let { model.repository.dao.observePages(it.documentId) } ?: kotlinx.coroutines.flow.flowOf(emptyList<Page>()) }.collectAsStateWithLifecycle(emptyList())
-    val pageIndex=printPages.indexOfFirst { it.id==pageId }
+    val canSave = source != null && !busy && !loadingSource && !failed && renderedInput==previewInput
+    var editorPrinting by rememberSaveable(pageId) { mutableStateOf(false) }
+    var confirmPrint by rememberSaveable(pageId) { mutableStateOf(false) }
+    val printDocument by produceState<Document?>(null, documentId) { value=documentId?.let { model.repository.dao.document(it) } }
+    val printPages by remember(documentId) { documentId?.let { model.repository.dao.observePages(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList<Page>()) }.collectAsStateWithLifecycle(emptyList())
+    val pageIndex = remember(printPages, pageId) { printPages.indexOfFirst { it.id == pageId } }
+    val canPrint = editorPage != null && paperLoaded && rotation >= 0 && !busy && !failed &&
+        printDocument != null && pageIndex >= 0
+    fun hasEdits(persisted: Page) = paperLoaded && rotation >= 0 && (sameSize ||
+        Enhancement.decode(persisted.enhancement) != config || persisted.rotation != rotation || persisted.layout() != layout)
+    fun requestPrint() {
+        val page = editorPage ?: return
+        if (hasEdits(page)) confirmPrint = true else editorPrinting = true
+    }
     val unifiedScanTray = draft && !adjustments &&
         LocalConfiguration.current.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE
     @Composable fun compare(expanded: Boolean = false) {
@@ -408,12 +455,11 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
         }
     }
     fun swipePage(direction:Int) {
-        if (draft || pageIndex < 0 || busy || model.busy.value || adjustments || sizeSheet || sharing || editorPrinting) return
+        if (draft || pageIndex < 0 || busy || model.busy.value || adjustments || sizeSheet || sharing || editorPrinting || confirmPrint) return
         val persisted = editorPage ?: return
-        // A cached thumbnail may be visible before the full preview is ready. Never
-        // wait for its renderer to save edits; persistence uses the original source.
-        val changed = paperLoaded && rotation >= 0 && (sameSize ||
-            Enhancement.decode(persisted.enhancement) != config || persisted.rotation != rotation || persisted.layout() != layout)
+        // A thumbnail may be visible before the full preview is ready. Unchanged
+        // pages can move on immediately. Edits use the original source.
+        val changed = hasEdits(persisted)
         val target=printPages.getOrNull(pageIndex+direction) ?: return
         model.run {
             if (changed) persistPage()
@@ -425,7 +471,7 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
         val actionScroll = rememberScrollState()
         Row(Modifier.filterScrollIndicator(actionScroll, horizontal = true).horizontalScroll(actionScroll).padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            @Composable fun tool(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+            @Composable fun tool(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = !busy && rotation >= 0 && paperLoaded, onClick: () -> Unit) {
                 TextButton(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(horizontal = if (unifiedScanTray) 5.dp else 9.dp),
                     modifier = Modifier.heightIn(min = 48.dp)) {
                     Icon(icon, null, Modifier.size(22.dp))
@@ -503,12 +549,12 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
                     }
                     if (compact) {
                         FilledTonalIconButton(
-                            onClick = { editorPrinting = true }, enabled = printDocument != null && printPages.isNotEmpty(),
+                            onClick = ::requestPrint, enabled = canPrint,
                             modifier = Modifier.align(Alignment.CenterVertically).size(48.dp)
                         ) { Icon(Icons.Outlined.Print, "Print document") }
                     } else {
-                        FilledTonalButton(onClick = { editorPrinting = true },
-                            enabled = printDocument != null && printPages.isNotEmpty(),
+                        FilledTonalButton(onClick = ::requestPrint,
+                            enabled = canPrint,
                             modifier = Modifier.align(Alignment.CenterVertically).semantics { contentDescription = "Print document" }) {
                             Icon(Icons.Outlined.Print, null)
                             Spacer(Modifier.width(8.dp))
@@ -524,10 +570,14 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
             val panelHeight=(maxHeight*.42f).coerceAtMost(360.dp)
             @Composable fun canvas(canvasModifier: Modifier) {
             Box(canvasModifier.contentOutline().background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                val cached = editorPage?.let { page ->
-                    remember(page.thumbnailUri) { ThumbnailCache.peek(page.thumbnailUri) }
+                val visible = if (before) source else preview ?: editorPage?.let { page ->
+                    key(page.thumbnailUri) {
+                        val cached by produceState(ThumbnailCache.peek(page.thumbnailUri)) {
+                            if (value == null) value = ThumbnailCache.load(page, model.repository)
+                        }
+                        cached
+                    }
                 }
-                val visible = if(before) source else preview ?: cached
                 androidx.compose.animation.AnimatedContent(pageId, modifier = Modifier.fillMaxSize(), transitionSpec = {
                     (FolioMotion.enter(swipeDirection) togetherWith FolioMotion.exit(-swipeDirection)).using(null)
                 }, label = "Page navigation") { displayedId ->
@@ -613,7 +663,26 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
             applyToDocument = if (!draft && printPages.size > 1) ({ paper -> pick(paper, true) }) else null
         ) { paper -> pick(paper, false) }
     }
-    if(editorPrinting) printDocument?.let { document -> DocumentPrintSheet(document,printPages.filter { it.id==pageId },model,selectionOnly=true) { editorPrinting=false } }
+    if (confirmPrint) FolioDialog(
+        onDismissRequest = { confirmPrint = false },
+        title = { Text("Save before printing?") },
+        text = { Text(if (sameSize) "Save your edits and apply the chosen size to all pages before printing this page."
+            else "Save the current edits so they appear in the print preview.") },
+        confirmButton = {
+            TextButton(enabled = canPrint, onClick = {
+                confirmPrint = false
+                model.run {
+                    persistPage()
+                    editorPage = requireNotNull(model.repository.dao.page(pageId))
+                    editorPrinting = true
+                }
+            }) { Text("Save and print") }
+        },
+        dismissButton = { TextButton(onClick = { confirmPrint = false }) { Text("Cancel") } }
+    )
+    if (editorPrinting && pageIndex >= 0) printDocument?.let { document ->
+        DocumentPrintSheet(document, listOf(printPages[pageIndex]), model, selectionOnly = true) { editorPrinting = false }
+    }
     if(sharing && !draft) editorPage?.let { page ->
         val document by produceState<Document?>(null,page.documentId) { value=model.repository.dao.document(page.documentId) }
         document?.let { DocumentShareSheet(it,listOf(page),model,pageOnly=true) { sharing=false } }

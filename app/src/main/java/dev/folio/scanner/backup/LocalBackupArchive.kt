@@ -48,6 +48,7 @@ internal class LocalBackupArchive(
             val metadata = ByteArrayOutputStream()
             copyBackupBytes(zip, metadata, BackupManifest.MAX_MANIFEST_BYTES.toLong())
             val manifest = BackupManifest.decode(metadata.toByteArray(), remote = false)
+            documents.preflightRestore(manifest.documents, dir.name)
             val remaining = manifest.assets.associateBy { "assets/${it.hash}" }.toMutableMap()
             while (true) {
                 coroutine.ensureActive()

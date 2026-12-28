@@ -144,6 +144,20 @@ private suspend fun download(app: Application, asset: UpdateAsset, progress: (In
         }
     }
 
+// Keep recent handoffs available to the system installer, even across process restarts.
+internal fun pruneUpdateCache(folder: File, installed: String, now: Long) {
+    val apk = Regex("""Folio-([0-9]{1,9}[.][0-9]{1,9}[.][0-9]{1,9})-universal[.]apk""")
+    folder.listFiles()?.forEach { file ->
+        if (!file.isFile) return@forEach
+        val version = apk.matchEntire(file.name)?.groupValues?.get(1)
+        val partial = file.name.startsWith("download-") && file.name.endsWith(".part")
+        val expired = now - file.lastModified() >= 24L * 60 * 60 * 1000
+        if ((version != null && (!newerRelease(version, installed) || expired)) || (partial && expired)) {
+            file.delete()
+        }
+    }
+}
+
 internal class FolioUpdates(private val app: Application, private val lookup: () -> UpdateAsset) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, ::latestRelease)
     private val prefs = app.getSharedPreferences("updates", 0)
@@ -164,9 +178,7 @@ internal class FolioUpdates(private val app: Application, private val lookup: ()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            File(app.cacheDir, "updates").listFiles()?.forEach {
-                if (it.name.endsWith(".part") || it.name == "Folio-" + BuildConfig.VERSION_NAME + "-universal.apk") it.delete()
-            }
+            pruneUpdateCache(File(app.cacheDir, "updates"), BuildConfig.VERSION_NAME, System.currentTimeMillis())
         }
         if (automatic) checkNow(startup = true)
     }

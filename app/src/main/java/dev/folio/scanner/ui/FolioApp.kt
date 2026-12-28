@@ -56,6 +56,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
@@ -80,6 +81,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.edit
 import androidx.navigation.compose.*
@@ -93,8 +96,13 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private const val TabMotionDuration = FolioMotion.TabDuration
@@ -119,14 +127,15 @@ private fun AnimatedVisibilityScope.tabMotion(direction: Int, sliding: Boolean):
     return Modifier.graphicsLayer { translationX = if (sliding) size.width * offset.value else 0f }
 }
 
-/** Keep the library in place until the destination has a first frame to reveal.
- * PDFs get a small preparation budget. Slow storage falls through to the loading UI. */
+// Skip recording and blurring the gallery backdrop while it is entirely transparent.
+internal val LocalGallerySampleWeight = staticCompositionLocalOf<() -> Float> { { 1f } }
+
+/** Give the first viewport a bounded preparation window before revealing its loading UI. */
 @Composable
 private fun GalleryEntrance(
     entry: NavBackStackEntry,
     nav: androidx.navigation.NavController,
     entering: Boolean,
-    waitForPdf: Boolean = false,
     finished: () -> Unit,
     content: @Composable (ready: () -> Unit) -> Unit
 ) {
@@ -135,20 +144,35 @@ private fun GalleryEntrance(
     LaunchedEffect(entry) {
         try {
             if (amount.value < 1f) {
-                if (waitForPdf && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     kotlinx.coroutines.withTimeoutOrNull(180L) { ready.await() }
                 }
                 amount.animateTo(1f, FolioMotion.galleryReveal()) {
-                    if (nav.currentBackStackEntry != entry) this@LaunchedEffect.coroutineContext[Job]?.cancel()
+                    // Freeze only a pop to the library. A pushed editor must return to a fully visible gallery.
+                    if (nav.currentBackStackEntry?.destination?.route == "library") {
+                        this@LaunchedEffect.coroutineContext[Job]?.cancel()
+                    }
                 }
             }
         } finally { finished() }
     }
-    Box(Modifier.fillMaxSize().graphicsLayer {
-        alpha = amount.value
-        scaleX = .984f + .016f * amount.value
-        scaleY = scaleX
-    }) { content { ready.complete(Unit) } }
+    val visible = remember(amount) { derivedStateOf { amount.value > 0f } }
+    val sample = remember(visible) { { if (visible.value) 1f else 0f } }
+    val blockInput by remember(amount) { derivedStateOf { amount.value < .5f } }
+    Box(Modifier.fillMaxSize().then(if (blockInput) Modifier.clearAndSetSemantics {} else Modifier)
+        .graphicsLayer {
+            alpha = amount.value
+            scaleX = .984f + .016f * amount.value
+            scaleY = scaleX
+        }) {
+        CompositionLocalProvider(LocalGallerySampleWeight provides sample) { content { ready.complete(Unit) } }
+        // Alpha does not prevent hit testing. Keep system Back available during the reveal.
+        if (blockInput) Box(Modifier.matchParentSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent().changes.forEach { it.consume() }
+            }
+        })
+    }
 }
 
 @Composable
@@ -233,8 +257,8 @@ fun FolioApp(model: LibraryViewModel) {
                         val match = entry.arguments?.getString("match").orEmpty()
                         val opening = remember(entry) { entry.galleryOpening(model, id, match, galleryWindow()) }
                         GalleryEntrance(entry, nav, openingGallery == entry,
-                            finished = { if (openingGallery == entry) openingGallery = null }) {
-                            DocumentEditor(doc, model, { entry.backFromHere() }, scan = { entry.openFromHere("scanner/$id") }, edit = { entry.openFromHere("edit/$it") }, replace = { entry.openFromHere("scanner/$id/$it") }, pdf = { entry.openFromHere("pdf-workspace") }, resume = { entry.openFromHere("scan-edit/$it") }, matchPage=match, documentId=id, pageStream=opening.pages)
+                            finished = { if (openingGallery == entry) openingGallery = null }) { ready ->
+                            DocumentEditor(doc, model, { entry.backFromHere() }, scan = { entry.openFromHere("scanner/$id") }, edit = { entry.openFromHere("edit/$it") }, replace = { entry.openFromHere("scanner/$id/$it") }, pdf = { entry.openFromHere("pdf-workspace") }, resume = { entry.openFromHere("scan-edit/$it") }, matchPage=match, documentId=id, pageStream=opening.pages, galleryReady=ready)
                         }
                     }
                     composable("managed-pdf/{id}?match={match}", arguments = listOf(
@@ -244,7 +268,7 @@ fun FolioApp(model: LibraryViewModel) {
                         val match = destination.arguments?.getString("match").orEmpty()
                         val opening = remember(destination) { destination.galleryOpening(model, id, match, pdfWindow()) }
                         val sources by opening.pages.collectAsStateWithLifecycle()
-                        GalleryEntrance(destination, nav, openingGallery == destination, waitForPdf = true,
+                        GalleryEntrance(destination, nav, openingGallery == destination,
                             finished = { if (openingGallery == destination) openingGallery = null }) { ready ->
                             ManagedPdfDestination(id, state.documents.firstOrNull { it.id == id }?.title.orEmpty(),
                                 match, model, entry == destination, sources.orEmpty(), ready) {
@@ -406,16 +430,47 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     var query by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderSearch by rememberSaveable { mutableStateOf("") }
+    val folderList = rememberLazyListState()
     val context = LocalContext.current
     var importUris by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var importPdf by rememberSaveable { mutableStateOf(false) }
     var importPassword by remember { mutableStateOf("") }
+    var pendingImport by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val importer=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if(uris.isNotEmpty()) {
-            val pdfs=uris.filter { uri -> context.contentResolver.getType(uri)=="application/pdf" || model.utility.name(uri).endsWith(".pdf",true) }
-            if(pdfs.isNotEmpty() && uris.size!=1) model.error.value="Choose one PDF, or several images."
-            else { importUris=uris.map { it.toString() }; importPdf=pdfs.isNotEmpty() }
+        pendingImport = uris.map { it.toString() }
+    }
+    val libraryLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(pendingImport, libraryLifecycle) {
+        val files = pendingImport
+        if (files.isEmpty()) return@LaunchedEffect
+        try {
+            // Even MIME and display name can involve a remote DocumentsProvider.
+            val hasPdf = withContext(Dispatchers.IO) {
+                files.any { raw ->
+                    ensureActive()
+                    val uri = android.net.Uri.parse(raw)
+                    val type = context.contentResolver.getType(uri)
+                    type.equals("application/pdf", true) ||
+                        (type?.startsWith("image/", true) != true && model.utility.name(uri).endsWith(".pdf", true))
+                }
+            }
+            // A gallery keeps the library composed underneath it. Never open a late
+            // provider result on top of a document the user has since navigated into.
+            libraryLifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+            if (hasPdf && files.size != 1) model.error.value = "Choose one PDF, or several images."
+            else {
+                importPdf = hasPdf
+                importUris = files
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            ensureActive()
+            libraryLifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+            model.error.value = "Could not read the selected files. Check access and try again."
         }
+        pendingImport = emptyList()
     }
     val prefs = remember { context.getSharedPreferences("appearance",0) }
     var grid by rememberSaveable { mutableStateOf(prefs.getBoolean("libraryGrid",false)) }
@@ -467,7 +522,7 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     var action by remember { mutableStateOf("") }
     var share by rememberSaveable { mutableStateOf<String?>(null) }
     var print by rememberSaveable { mutableStateOf<String?>(null) }
-    val expression=dev.folio.scanner.ocr.searchExpression(query)
+    val expression = if (tab == 2) "" else dev.folio.scanner.ocr.searchExpression(query)
     val automaticOcr by model.ocr.automatic.collectAsStateWithLifecycle()
     val recognizing by remember { model.repository.dao.observePendingOcrCount() }.collectAsStateWithLifecycle(0)
     val hits by remember(expression,query) { if(expression.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList()) else model.repository.dao.searchOcr(expression,query.trim()) }.collectAsStateWithLifecycle(emptyList())
@@ -523,6 +578,14 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
         listState.requestScrollToItem(0)
         gridState.requestScrollToItem(0)
     }
+    fun leaveFolder() {
+        folder = null
+        tab = 2
+        query = folderSearch
+        folderSearch = ""
+        resetDocumentScroll()
+    }
+    androidx.activity.compose.BackHandler(folder != null && selection.isEmpty() && !activeSearch) { leaveFolder() }
     var wasSearching by remember { mutableStateOf(activeSearch) }
     LaunchedEffect(activeSearch) {
         if (wasSearching && !activeSearch) resetDocumentScroll()
@@ -644,7 +707,7 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
     Scaffold(
         modifier = Modifier.workspaceSwipe(
-            !busy && selection.isEmpty() && !activeSearch && !creating && importUris.isEmpty() &&
+            !busy && selection.isEmpty() && !activeSearch && !creating && importUris.isEmpty() && pendingImport.isEmpty() &&
                 selected == null && !newFolder && !datePickerOpen, true, workspace
         ).onPreInterceptKeyBeforeSoftKeyboard { event ->
             if (activeSearch && event.key == Key.Back) {
@@ -697,12 +760,12 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                     IconButton(onClick = ::leaveSearch) {
                                         Icon(Icons.Outlined.Close, "Close search")
                                     }
-                                } else OutlinedIconButton(onClick = ::importDocuments, enabled = compactActions && !busy,
+                                } else OutlinedIconButton(onClick = ::importDocuments, enabled = compactActions && !busy && pendingImport.isEmpty(),
                                     shape = MaterialTheme.shapes.medium, border = toolbarBorder, colors = toolbarIconColors) {
                                     Icon(Icons.Outlined.FileOpen, "Import", Modifier.size(20.dp))
                                 }
                             }
-                            if (!compactActions) OutlinedButton(enabled = !busy, shape = MaterialTheme.shapes.medium,
+                            if (!compactActions) OutlinedButton(enabled = !busy && pendingImport.isEmpty(), shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier.graphicsLayer { alpha = (1f - headerProgress * 1.6f).coerceAtLeast(0f) },
                                 border = toolbarBorder, onClick = ::importDocuments,
                                 colors = ButtonDefaults.outlinedButtonColors(containerColor = toolbarFill,
@@ -728,13 +791,16 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                         search = {
                         Column(Modifier.fillMaxWidth().onSizeChanged { searchHeight = it.height }.padding(top = 4.dp)
                             .then(if (compactHeader) Modifier.semantics { hideFromAccessibility() } else Modifier)) {
-                                OutlinedTextField(query, { query = it; resetDocumentScroll() }, placeholder = { Text("Search documents") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                                OutlinedTextField(query, {
+                                    query = it
+                                    if (tab == 2) folderList.requestScrollToItem(0) else resetDocumentScroll()
+                                }, placeholder = { Text(if (tab == 2) "Search folders" else "Search documents") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
                                     trailingIcon = { Row {
                                         IconButton(onClick=::leaveSearch, enabled = activeSearch,
                                             modifier = Modifier.revealHeaderSize(horizontal = true) { closeSearchFraction.value }) {
                                             Icon(Icons.Outlined.Close, if (activeSearch && !compactActions) "Close search" else null)
                                         }
-                                        IconButton(onClick = {
+                                        if (tab != 2) IconButton(onClick = {
                                             if (keyboardOpen) changeLayout(!grid)
                                             else { focus.clearFocus(); datePickerOpen = true }
                                         }, modifier = Modifier.semantics {
@@ -762,7 +828,7 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .80f),
                                         unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                                     ))
-                                if (query.isNotBlank() && automaticOcr && recognizing > 0) {
+                                if (tab != 2 && query.isNotBlank() && automaticOcr && recognizing > 0) {
                                     Text("$recognizing pages still recognizing text…", style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -790,7 +856,16 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                             modifier = Modifier.heightIn(min = 44.dp).then(
                                                 if (fitPrimaryTabs && index < 3) Modifier.width(tabWidth * listOf(.405f, .31f, .285f)[index])
                                                 else Modifier
-                                            ).clip(tabShape).selectable(active, role = Role.Tab, onClick = { tab = index; folder = null }),
+                                            ).clip(tabShape).selectable(active, role = Role.Tab, onClick = {
+                                                if (index == 2 && folder != null) leaveFolder()
+                                                else {
+                                                    if (tab != index && (tab == 2 || index == 2)) leaveSearch()
+                                                    tab = index
+                                                    folder = null
+                                                    folderSearch = ""
+                                                    resetDocumentScroll()
+                                                }
+                                            }),
                                             shape = tabShape,
                                             color = if (active) colors.primaryContainer else colors.surfaceContainerHigh.copy(alpha = .34f),
                                             contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
@@ -883,7 +958,7 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
                                                     }
                                                 }
                                             }
-                                            if (folder != null) TextButton(onClick = { folder = null }) { Text("Show all") }
+                                            if (folder != null) TextButton(onClick = { folder = null; folderSearch = ""; resetDocumentScroll() }) { Text("Show all") }
                                             Spacer(Modifier.weight(1f))
                                             Checkbox(
                                                 checked = docs.isNotEmpty() && docs.all { it.id in selection },
@@ -936,12 +1011,24 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
             end = padding.calculateEndPadding(direction) + 16.dp
         )) {
             if (tab == 2) {
-                LazyColumn(Modifier.weight(1f), contentPadding = listPadding) {
-                    items(state.folders.filter { it.name.contains(query, true) }, key = { it.id }) { item ->
+                val folders = remember(state.folders, query) { state.folders.filter { it.name.contains(query.trim(), true) } }
+                val counts = remember(state.documents) { state.documents.groupingBy { it.folderId }.eachCount() }
+                LazyColumn(Modifier.weight(1f), state = folderList, contentPadding = listPadding) {
+                    items(folders, key = { it.id }) { item ->
+                        val count = counts[item.id] ?: 0
                         ListItem(headlineContent = { AdaptiveName(item.name, minLines = 1) }, leadingContent = { Icon(Icons.Outlined.Folder, null) },
-                            supportingContent = { Text("${state.documents.count { it.folderId == item.id }} documents") },
+                            supportingContent = { Text(if (count == 1) "1 document" else "$count documents") },
                             trailingContent = { FolioOverflowButton("Folder actions for ${item.name}", { folderAction = item }) },
-                            modifier = Modifier.clickable { folder = item.id; tab = 0 })
+                            modifier = Modifier.clickable {
+                                folderSearch = query
+                                leaveSearch()
+                                folder = item.id
+                                tab = 0
+                                resetDocumentScroll()
+                            })
+                    }
+                    if (folders.isEmpty() && state.folders.isNotEmpty()) item {
+                        EmptyState(Icons.Outlined.Search, "No matching folders", "Try another name or clear the search.")
                     }
                     if (state.folders.isEmpty()) item { EmptyState(Icons.Outlined.Folder, "A place for everything", "Create folders for receipts, study notes, or work.") }
                 }
@@ -982,9 +1069,23 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     if(selectionDelete) FolioDialog(onDismissRequest={ selectionDelete=false },title={ Text("Move ${chosen.size} documents to Recycle Bin?") },text={ Text("Their pages stay available for restoration. Cloud backups remain until permanent deletion.") },confirmButton={ TextButton(colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick={ model.run { chosen.forEach { model.repository.delete(it.id) }; selectionDelete=false; selection=emptyList() } }) { Text("Move to Recycle Bin") } },dismissButton={ TextButton(onClick={ selectionDelete=false }) { Text("Cancel") } })
     if(importUris.isNotEmpty() && importPdf) FolioDialog(onDismissRequest={ importUris=emptyList(); importPassword="" },title={ Text("Review PDF before import") },text={ Column(verticalArrangement=Arrangement.spacedBy(8.dp)) { Text("Review your PDF, then choose Save to Folio. Leaving an unsaved import asks for confirmation. Your source file stays intact."); OutlinedTextField(importPassword,{ importPassword=it },label={ Text("Owner password, if needed") },visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),singleLine=true) } },confirmButton={ Button(enabled=!busy,onClick={ val uri=android.net.Uri.parse(importUris.single()); val secret=importPassword; model.run { val id=model.utility.open("edit",listOf(uri),secret,initialImport=true); importUris=emptyList(); importPassword=""; importedPdf(id) } }) { Text("Review PDF") } },dismissButton={ TextButton(onClick={ importUris=emptyList(); importPassword="" }) { Text("Cancel") } })
     if(importUris.isNotEmpty() && !importPdf) NameDialog("Import images","Document name","",busy,{ importUris=emptyList() },validate={ documentNameConflict(it,state.documents) }) { name -> model.run {
-        val id=model.repository.create(name,folder); var first:String?=null
-        importUris.forEach { raw -> val uri=android.net.Uri.parse(raw); model.utility.grant(uri); context.contentResolver.openInputStream(uri)!!.use { val draft=model.repository.stageScan(id,it); if(first==null) first=draft } }
-        importUris=emptyList(); first?.let { review(id,it) }
+        val files = importUris
+        val id = model.repository.create(name, folder)
+        val first = withContext(Dispatchers.IO) {
+            var firstDraft: String? = null
+            files.forEach { raw ->
+                ensureActive()
+                val uri = android.net.Uri.parse(raw)
+                model.utility.grant(uri)
+                val draft = requireNotNull(context.contentResolver.openInputStream(uri)) {
+                    "Could not open the selected image. Check access and try again."
+                }.use { model.repository.stageScan(id, it) }
+                if (firstDraft == null) firstDraft = draft
+            }
+            firstDraft
+        }
+        importUris = emptyList()
+        first?.let { review(id, it) }
     } }
     if (newFolder) NameDialog("New folder", "Folder name", "", busy, { newFolder = false }) { name -> model.run { model.repository.createFolder(name); newFolder = false } }
     renameFolder?.let { item -> NameDialog("Rename folder", "Folder name", item.name, busy, { renameFolder = null }) { name -> model.run { model.repository.renameFolder(item, name); renameFolder = null } } }
@@ -1325,7 +1426,7 @@ internal fun NameDialog(title: String, label: String, initial: String, busy: Boo
         save(name.trim())
     }
     val canSave = (optional || name.isNotBlank()) && problem == null && !busy
-    FolioDialog(onDismissRequest = dismiss, onSavedExit = onSavedExit, title = {
+    FolioDialog(onDismissRequest = dismiss, onExitComplete = onSavedExit, title = {
         if (creation) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {

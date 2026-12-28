@@ -51,7 +51,11 @@ class PdfAdditionalUiTest {
             compose.onNodeWithContentDescription("Choose Folio Page 3").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Selection order 1").assertExists(); compose.onAllNodesWithContentDescription("Selection order 2").assertCountEquals(0)
             compose.onNodeWithContentDescription("Choose Folio Page 3").performScrollTo().performClick()
-            compose.onNodeWithContentDescription("Back to Folio documents").performClick()
+            compose.onNodeWithContentDescription("Back to Folio documents").assertExists()
+            UiDevice.getInstance(inst).pressBack()
+            compose.waitUntil(10000) {
+                compose.onAllNodesWithContentDescription("Back to Folio documents").fetchSemanticsNodes().isEmpty()
+            }
             compose.onNodeWithContentDescription("Select whole document $titleB").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Open Folio document $titleB").performClick(); compose.onNodeWithContentDescription("Selection order 3").assertExists(); compose.onNodeWithContentDescription("Selection order 4").assertExists()
             compose.activityRule.scenario.recreate(); waitText("4 pages selected")
@@ -78,6 +82,21 @@ class PdfAdditionalUiTest {
             assertEquals(3,runBlocking { repo.dao.pages(doc).size }); assertEquals(third,runBlocking { repo.dao.pages(doc).last().id })
         } finally { device.pressBack(); runBlocking { repo.purgeForTest(doc) } }
     }
+    @Test fun pdfSourceBackAndCancelReturnToWorkspaceAndAllowImmediateReopen() {
+        val device = UiDevice.getInstance(inst)
+        compose.onNodeWithText("PDF workspace").performClick()
+        repeat(2) { round ->
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Generate PDF"))
+            compose.onNodeWithText("Generate PDF").performClick()
+            waitText("Select from Storage")
+            if (round == 0) device.pressBack() else compose.onNodeWithText("Cancel").performClick()
+            compose.waitUntil(10000) {
+                compose.onAllNodesWithText("Select from Storage").fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText("Generate PDF").assertIsDisplayed()
+        }
+    }
+
     @Test fun everyPdfToolOpensNativeDocumentsAndCancelKeepsLibraryUnchanged() {
         val device=UiDevice.getInstance(inst); val before=runBlocking { repo.dao.allDocuments() }
         compose.onNodeWithText("PDF workspace").performClick()

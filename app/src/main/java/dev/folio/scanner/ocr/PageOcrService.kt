@@ -1,5 +1,6 @@
 package dev.folio.scanner.ocr
 
+import android.app.ActivityManager
 import android.app.Service
 import android.content.ComponentName
 import android.content.Context
@@ -11,6 +12,8 @@ import dev.folio.scanner.data.PageLayout
 import dev.folio.scanner.processing.ImagePipeline
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 // Some devices report the Samsung part number instead of the Exynos brand.
@@ -92,6 +95,49 @@ internal suspend fun recognizeInWorker(
         } finally { runCatching { context.unbindService(connection) } }
     }
 
+// Each page has its own binding. Retain at most one CPU engine between nearby
+// bindings in this process only. Never keep a Service, page, bitmap or Binder alive.
+private object WorkerSessions {
+    private const val IDLE_MS = 5_000L
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
+    private var engine: OcrEngine? = null
+    private var eviction: Job? = null
+
+    private fun release() {
+        val previous = engine
+        engine = null
+        previous?.close()
+    }
+
+    suspend fun <T> use(app: Context, work: (OcrEngine) -> T): T = lock.withLock {
+        currentCoroutineContext().ensureActive()
+        eviction?.cancel()
+        eviction = null
+        var retain = false
+        try {
+            val active = engine ?: OcrEngine(app).apply { forceCpu = true }.also { engine = it }
+            // OcrEngine reconfigures both native sessions when the per-page
+            // thread budget changes, even when this instance is reused.
+            val result = work(active)
+            currentCoroutineContext().ensureActive()
+            val manager = app.getSystemService(ActivityManager::class.java)
+            retain = manager != null && !manager.isLowRamDevice &&
+                !ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.lowMemory
+            result
+        } finally {
+            if (!retain) release()
+            else eviction = cleanup.launch {
+                delay(IDLE_MS)
+                lock.withLock {
+                    ensureActive()
+                    release()
+                }
+            }
+        }
+    }
+}
+
 /** One bound CPU job at a time, in the private :page_ocr process. */
 class PageOcrService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -108,9 +154,8 @@ class PageOcrService : Service() {
                     require(source.parentFile == cacheDir.canonicalFile && source.isFile)
                     val layout = PageLayout(requireNotNull(request.getString("size")), requireNotNull(request.getString("fit")),
                         request.getDouble("width"), request.getDouble("height"))
-                    ImagePipeline(applicationContext).use { pipeline ->
-                        OcrEngine(applicationContext).use { engine ->
-                            engine.forceCpu = true
+                    WorkerSessions.use(applicationContext) { engine ->
+                        ImagePipeline(applicationContext).use { pipeline ->
                             val result = recognizeSnapshot(pipeline, engine, source, request.getString("crop").orEmpty(),
                                 request.getInt("rotation"), layout, request.getInt("threads", 2)) { job.ensureActive() }
                             writer.write(JSONObject().put("regions", regionsJson(result.regions))

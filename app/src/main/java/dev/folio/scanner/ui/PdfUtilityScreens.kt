@@ -65,6 +65,8 @@ internal fun ManagedPdfDestination(
             unavailable = true
         }
     }
+    // A terminal error is ready to present immediately, with no thumbnails to await.
+    if (unavailable) SideEffect { ready() }
     val initialized = session
     if (initialized != null) {
         PdfWorkspace(null, model, back, {}, initialSession = initialized, importIntoFolio = true,

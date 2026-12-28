@@ -1,5 +1,32 @@
 # Folio release notes
 
+## [2.2.15](https://github.com/Rafin14/Folio/releases/tag/v2.2.15)
+
+### Password-protected PDF exports
+
+Folio now protects the PDF before opening Android’s Save dialog. This fixes two issues that could leave an empty file or remove password protection if the screen rotated while choosing where to save.
+
+**If you exported a sensitive PDF with an earlier version, check that it asks for a password before sharing it.** Updating Folio does not change files you already exported.
+
+### Library and PDF Workspace
+
+- Opening a folder from search shows its contents. Back restores your folder search.
+- In **Generate PDF**, Back returns to the document picker and keeps your page selections.
+- **Print** now asks you to save pending edits so the preview includes them.
+- PDF source dialogs fade out with their backdrop. Gallery previews and large page selections require less repeated work.
+
+### Scanning and backups
+
+- The torch button reflects the camera’s response and stays disabled on cameras without flash.
+- Consecutive OCR jobs can reuse the recognition engine on supported devices.
+- Large backups can compress extracted text. Restore checks for name conflicts before transferring files.
+
+**Backup compatibility** · Update Folio on the receiving device before restoring a backup that uses the new compression format.
+
+### Update
+
+Open **Settings → Check for updates** or download [Folio-2.2.15-universal.apk](https://github.com/Rafin14/Folio/releases/download/v2.2.15/Folio-2.2.15-universal.apk). Confirm the installation in Android. You can keep your existing library.
+
 ## [2.2.14](https://github.com/Rafin14/Folio/releases/tag/v2.2.14)
 
 ### Generate PDF

@@ -217,13 +217,13 @@ internal fun FolioDialog(
     dismissButton: @Composable (() -> Unit)? = null,
     title: @Composable (() -> Unit)? = null,
     text: @Composable (() -> Unit)? = null,
-    onSavedExit: (() -> Unit)? = null
+    onExitComplete: (() -> Unit)? = null
 ) {
     val shape = MaterialTheme.shapes.extraLarge
     val translucent = folioWindowBlurEnabled()
     val entrance = remember { Animatable(0f) }
-    val finish by rememberUpdatedState(onSavedExit)
-    val closing = onSavedExit != null
+    val finish by rememberUpdatedState(onExitComplete)
+    val closing = onExitComplete != null
     LaunchedEffect(closing) {
         if (closing) {
             entrance.animateTo(0f, tween(140))
@@ -240,7 +240,7 @@ internal fun FolioDialog(
         dismissButton = dismissButton, title = title, text = text,
         modifier = Modifier.graphicsLayer {
             val progress = entrance.value
-            alpha = if (closing) progress else .72f + .28f * progress
+            alpha = progress
             scaleX = .98f + .02f * progress
             scaleY = scaleX
             translationY = (1f - progress) * 4.dp.toPx()

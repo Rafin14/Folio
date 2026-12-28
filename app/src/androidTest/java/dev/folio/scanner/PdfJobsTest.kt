@@ -88,6 +88,16 @@ class PdfJobsTest {
             assertArrayEquals(bytes, File(repo.dao.page(first)!!.originalImageUri).readBytes())
             val destination = File(repo.directory(document), "pdfs/export-test.pdf").apply { parentFile!!.mkdirs() }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", destination)
+            val protectedExport = pdfs.start(document, "export", "Protected export", listOf(source.id), destination = uri.toString())
+            finish(protectedExport)
+            assertArrayEquals(File(source.path).readBytes(), destination.readBytes())
+            assertEquals(2, pdfs.engine.count(destination, "family-safe"))
+            for (wrong in listOf("", "wrong")) {
+                try {
+                    pdfs.engine.count(destination, wrong)
+                    fail("Protected export opened without the correct password")
+                } catch (_: com.itextpdf.kernel.exceptions.BadPasswordException) { }
+            }
             val export = pdfs.start(document, "export", "Export acceptance", listOf(merged.id), destination = uri.toString()); finish(export)
             assertArrayEquals(File(merged.path).readBytes(), destination.readBytes())
             assertEquals(2, pdfs.engine.count(destination))

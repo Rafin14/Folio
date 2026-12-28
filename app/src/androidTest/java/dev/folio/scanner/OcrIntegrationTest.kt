@@ -78,6 +78,17 @@ class OcrIntegrationTest {
             assertTrue(isolated.diagnostics, isolated.diagnostics.contains("threads=1 "))
             assertTrue(isolated.diagnostics.contains("CPUExecutionProvider"))
             assertTrue(isolated.regions.any { it.text.contains("Newton", true) })
+            // Android may reclaim the unbound process or suppress retention under
+            // memory pressure. Record initialization rather than asserting a timing.
+            val repeated = recognizeInWorker(context, source, page, threads = 1)
+            assertTrue(repeated.diagnostics, repeated.diagnostics.contains("threads=1 "))
+            assertEquals(isolated.regions.map { it.text }, repeated.regions.map { it.text })
+            android.util.Log.i("FolioThreadTest", "Repeat init ms=" +
+                repeated.diagnostics.substringAfter("init=").substringBefore(" "))
+            val resized = recognizeInWorker(context, source, page, threads = 2)
+            assertTrue(resized.diagnostics, resized.diagnostics.contains("threads=2 "))
+            assertTrue(resized.diagnostics.contains("CPUExecutionProvider"))
+            assertTrue(resized.regions.any { it.text.contains("Newton", true) })
             val original=File(page.originalImageUri); val held=File(original.path+".test-held")
             check(original.renameTo(held))
             try {

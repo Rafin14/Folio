@@ -27,6 +27,39 @@ class DocumentPresentationTest {
     private val context get() = instrumentation.targetContext
     private val repo get() = EntryPointAccessors.fromApplication(context, PdfWorkerDependencies::class.java).pdfs().documents
 
+    @Test fun folderSearchDoesNotFilterContentsAndBackRestoresResults() {
+        val token = System.nanoTime().toString()
+        val folderName = "Receipts $token"
+        val title = "Ticket $token"
+        val folder = runBlocking {
+            repo.createFolder(folderName)
+            repo.dao.allFolders().single { it.name == folderName }.id
+        }
+        val document = runBlocking { repo.create(title, folder) }
+        try {
+            compose.waitUntil(15000) { compose.onNodeWithText(title).isDisplayed() }
+            compose.onNodeWithText("Folders").performScrollTo().performClick()
+            val search = compose.onNode(hasSetTextAction())
+            search.performTextReplacement("Missing $token")
+            compose.onNodeWithText("No matching folders").assertIsDisplayed()
+            search.performTextReplacement(folderName)
+            compose.onNodeWithText("1 document").assertIsDisplayed()
+            compose.onNode(hasText(folderName) and hasClickAction() and !hasSetTextAction()).performClick()
+            compose.waitUntil(10000) { compose.onNodeWithText(title).isDisplayed() }
+            compose.onNodeWithText("Search documents").assertExists()
+            UiDevice.getInstance(instrumentation).pressBack()
+            compose.waitUntil(10000) {
+                compose.onNode(hasText(folderName) and hasSetTextAction()).isDisplayed()
+            }
+            compose.onNodeWithText("1 document").assertIsDisplayed()
+        } finally {
+            runBlocking {
+                repo.purgeForTest(document)
+                repo.deleteFolder(folder)
+            }
+        }
+    }
+
     @Test fun moveDialogRejectsInvalidPositionsAndPersistsTheSelectedPage() {
         val name = "Page move verification"
         val id = runBlocking { repo.create(name) }

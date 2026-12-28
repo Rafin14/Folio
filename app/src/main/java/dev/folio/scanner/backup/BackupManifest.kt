@@ -35,7 +35,8 @@ data class BackupManifest(val id: String, val createdAt: Long, val folders: List
         require(documents.size <= 10000 && pages.size <= 50000 && folders.size <= 10000) { "Backup has too many records." }
         require(folders.map { it.id }.distinct().size == folders.size) { "Duplicate folder." }
         require(documents.map { it.id }.distinct().size == documents.size) { "Duplicate document." }
-        require(pages.map { it.page.id }.distinct().size == pages.size) { "Duplicate page." }
+        val pagesById = pages.associateBy { it.page.id }
+        require(pagesById.size == pages.size) { "Duplicate page." }
         val folderIds=folders.map { it.id }.toSet(); val documentIds=documents.map { it.id }.toSet()
         val grouped=pages.groupBy { it.page.documentId }; val assetHashes=assets.map { it.hash }.toSet()
         folders.forEach { uuid(it.id); validatedTitle(it.name) }
@@ -69,7 +70,7 @@ data class BackupManifest(val id: String, val createdAt: Long, val folders: List
         require(assets.map { it.hash }.toSet() == pages.flatMap { listOf(it.original,it.processed) }.toSet()+documents.map { it.pdfHash }.filter { it.isNotEmpty() }) { "Unrelated backup assets." }
         require(ocr.map { it.pageId }.distinct().size==ocr.size)
         ocr.forEach { r ->
-            val p=pages.firstOrNull { it.page.id==r.pageId } ?: error("OCR has no page.")
+            val p=requireNotNull(pagesById[r.pageId]) { "OCR has no page." }
             require(r.status in listOf("complete","queued","processing","failed","outdated") && r.modifiedAt>=0 && r.processingTimeMs>=0 && r.text.length<=2*1024*1024)
             require(r.language.length<=32 && r.engine.length<=64 && r.modelVersion.length<=128 && r.preprocessingVersion.length<=128 && r.regions.length<=4*1024*1024 && r.sourceHash.length<=64 && r.revision.length<=64) { "Invalid OCR metadata." }
             if(r.status=="complete") {
@@ -79,14 +80,17 @@ data class BackupManifest(val id: String, val createdAt: Long, val folders: List
             }
         }
     }
-    fun encode(): ByteArray {
-        val body=body()
-        return canonical(JSONObject().put("sha256", sha256(canonical(body).toByteArray())).put("backup", body)).toByteArray().also {
-            require(it.size <= MAX_MANIFEST_BYTES) { "Backup manifest exceeds 8 MB." }
-        }
+    fun encode(): ByteArray = try {
+        encodeEnvelope(body())
+    } catch (tooLarge: ManifestLimitExceeded) {
+        // Keep small backups compatible with earlier apps. Only spill OCR into the
+        // compressed representation when it would exceed the transport ceiling.
+        if (ocr.isEmpty()) throw tooLarge
+        encodeEnvelope(body(packed = true))
     }
-    fun body(): JSONObject = JSONObject().put("schema",5).put("id",id).put("createdAt",createdAt)
-        .put("ocr",JSONArray(ocr.sortedBy { it.pageId }.map { dev.folio.scanner.ocr.ocrJson(it) }))
+
+    fun body(packed: Boolean = false): JSONObject = JSONObject().put("schema", if (packed) 6 else 5).put("id",id).put("createdAt",createdAt)
+        .put("ocr", if (packed) packOcr(ocr.sortedBy { it.pageId }) else JSONArray(ocr.sortedBy { it.pageId }.map { dev.folio.scanner.ocr.ocrJson(it) }))
         .put("folders",JSONArray(folders.sortedBy { it.id }.map { JSONObject().put("id",it.id).put("name",it.name) }))
         .put("documents",JSONArray(documents.sortedBy { it.id }.map { d -> JSONObject().put("id",d.id).put("title",d.title)
             .put("createdAt",d.createdAt).put("modifiedAt",d.modifiedAt).put("folderId",d.folderId ?: JSONObject.NULL)
@@ -103,8 +107,8 @@ data class BackupManifest(val id: String, val createdAt: Long, val folders: List
         fun decode(bytes: ByteArray, remote: Boolean = true): BackupManifest {
             require(bytes.size <= MAX_MANIFEST_BYTES) { "Backup manifest exceeds 8 MB." }
             val envelope=JSONObject(bytes.toString(Charsets.UTF_8)); val b=envelope.getJSONObject("backup")
-            require(envelope.getString("sha256") == sha256(canonical(b).toByteArray())) { "Backup manifest checksum failed." }
-            require(b.get("schema").toString() in listOf("1","2","3","4","5")) { "Unsupported backup schema. Update Folio before restoring." }
+            require(envelope.getString("sha256") == canonicalHash(b)) { "Backup manifest checksum failed." }
+            require(b.get("schema").toString() in listOf("1","2","3","4","5","6")) { "Unsupported backup schema. Update Folio before restoring." }
             fun array(name:String)=b.getJSONArray(name).let { a -> List(a.length()) { a.getJSONObject(it) } }
             val folders=array("folders").map { Folder(it.getString("id"),it.getString("name")) }
             val docs=array("documents").map { Document(it.getString("id"),it.getString("title"),it.getLong("createdAt"),it.getLong("modifiedAt"),
@@ -113,22 +117,17 @@ data class BackupManifest(val id: String, val createdAt: Long, val folders: List
             val pages=array("pages").map { BackupPage(Page(it.getString("id"),it.getString("documentId"),it.getInt("position"),"","","",
                 it.getInt("width"),it.getInt("height"),it.getInt("rotation"),it.getString("crop"),it.getString("enhancement"),if(it.isNull("pageName")) null else it.getString("pageName"),it.optString("pageSize","Original"),it.optString("pageFit","Fit"),it.optDouble("pageWidthMm",0.0),it.optDouble("pageHeightMm",0.0),if(it.isNull("trashedAt")) null else it.getLong("trashedAt"),if(it.isNull("trashPosition")) null else it.getInt("trashPosition"),if(it.isNull("trashDocumentTitle")) null else it.getString("trashDocumentTitle"), it.optLong("originalPosition", it.getLong("position")).takeIf { order -> order in 0..Int.MAX_VALUE.toLong() } ?: it.getLong("position")),it.getString("original"),it.getString("processed")) }
             val assets=array("assets").map { BackupAsset(it.getString("hash"),it.getLong("bytes"),it.getString("remoteId")) }
-            val ocr=if(b.get("schema").toString() in listOf("2","3","4","5")) array("ocr").map { dev.folio.scanner.ocr.readOcr(it) } else emptyList()
+            val ocr = when (b.getInt("schema")) {
+                1 -> emptyList()
+                6 -> unpackOcr(b.getJSONArray("ocr"), pages.size)
+                else -> array("ocr").map { dev.folio.scanner.ocr.readOcr(it) }
+            }
             return BackupManifest(b.getString("id"),b.getLong("createdAt"),folders,docs,pages,assets,ocr).also { it.validate(remote) }
         }
         fun uuid(value:String) { require(UUID.fromString(value).toString() == value) { "Invalid backup identifier." } }
     }
 }
 
-fun canonical(value: Any?): String = when(value) {
-    is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",","{","}") { JSONObject.quote(it)+":"+canonical(value.get(it)) }
-    is JSONArray -> (0 until value.length()).joinToString(",","[","]") { canonical(value.get(it)) }
-    null, JSONObject.NULL -> "null"
-    is String -> JSONObject.quote(value)
-    is Number -> JSONObject.numberToString(value)
-    is Boolean -> value.toString()
-    else -> error("Unsupported manifest value")
-}
 fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 fun hashFile(file: File, checkCancelled: () -> Unit = {}): String {
     val digest=MessageDigest.getInstance("SHA-256")
@@ -149,12 +148,30 @@ object BackupPlanner {
         val pages=snapshot.pages.filter { it.documentId==doc.id }; val ids=pages.map { it.id }.toSet()
         return fingerprint(snapshot.copy(folders=snapshot.folders.filter { it.id==doc.folderId },documents=listOf(doc),pages=pages,ocr=snapshot.ocr.filter { it.pageId in ids }))
     }
+    /** Index once for the entire refresh, rather than scanning every page for each title. */
+    fun documentFingerprints(snapshot: LibrarySnapshot): Map<String, String> {
+        val folders = snapshot.folders.associateBy { it.id }
+        val pages = snapshot.pages.groupBy { it.documentId }
+        val ocr = snapshot.ocr.associateBy { it.pageId }
+        return snapshot.documents.associate { doc ->
+            val rows = pages[doc.id].orEmpty()
+            doc.id to fingerprint(LibrarySnapshot(listOfNotNull(doc.folderId?.let(folders::get)), listOf(doc),
+                rows, rows.mapNotNull { ocr[it.id] }))
+        }
+    }
+
     /** Paths change whenever Folio publishes a new immutable edited image. Thumbnails are derived caches. */
-    fun fingerprint(snapshot: LibrarySnapshot): String = sha256(buildString {
-        snapshot.folders.sortedBy { it.id }.forEach { append(JSONObject.quote(it.id)); append(JSONObject.quote(it.name)) }
-        snapshot.documents.sortedBy { it.id }.forEach { append(it.toString()) }
-        snapshot.pages.sortedWith(compareBy({it.documentId},{it.position})).forEach { append(it.copy(thumbnailUri="").toString().let { text -> if(it.trashedAt==null) text.replace(", trashedAt=null, trashPosition=null, trashDocumentTitle=null", "") else text }) }
-        snapshot.ocr.sortedBy { it.pageId }.forEach { append(dev.folio.scanner.ocr.ocrJson(it).toString()) }
-    }.toByteArray())
+    fun fingerprint(snapshot: LibrarySnapshot): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun add(value: String) = digest.update(value.toByteArray())
+        snapshot.folders.sortedBy { it.id }.forEach { add(JSONObject.quote(it.id)); add(JSONObject.quote(it.name)) }
+        snapshot.documents.sortedBy { it.id }.forEach { add(it.toString()) }
+        snapshot.pages.sortedWith(compareBy({it.documentId},{it.position})).forEach {
+            val text = it.copy(thumbnailUri = "").toString()
+            add(if (it.trashedAt == null) text.replace(", trashedAt=null, trashPosition=null, trashDocumentTitle=null", "") else text)
+        }
+        snapshot.ocr.sortedBy { it.pageId }.forEach { add(dev.folio.scanner.ocr.ocrJson(it).toString()) }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
     fun retryable(code: Int, reason: String = ""): Boolean = code in listOf(408,429,500,502,503,504) || code == 403 && reason in listOf("rateLimitExceeded","userRateLimitExceeded","backendError")
 }

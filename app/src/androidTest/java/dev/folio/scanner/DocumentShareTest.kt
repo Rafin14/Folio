@@ -21,6 +21,67 @@ import java.io.*
 
 class DocumentShareTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+    @Test fun protectedExportSurvivesRotationInSavePicker() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val pdfs = EntryPointAccessors.fromApplication(context, PdfWorkerDependencies::class.java).pdfs()
+        val repo = pdfs.documents
+        val device = UiDevice.getInstance(instrumentation)
+        val title = "Protected-" + System.nanoTime()
+        val doc = runBlocking { repo.create(title) }
+        val output = File(context.cacheDir, "$title.pdf")
+        try {
+            val image = Bitmap.createBitmap(600, 800, Bitmap.Config.ARGB_8888)
+            val data = try {
+                image.eraseColor(Color.BLUE)
+                ByteArrayOutputStream().use { image.compress(Bitmap.CompressFormat.JPEG, 90, it); it.toByteArray() }
+            } finally { image.recycle() }
+            runBlocking { repo.importImage(doc, data.inputStream(), detectDocument = false) }
+            compose.waitUntil(30000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(title).performClick()
+            compose.waitUntil(30000) { compose.onAllNodesWithContentDescription("Share document").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Share document").performClick()
+            compose.waitUntil(15000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("regression-test")
+            compose.onNodeWithText("Export PDF").performScrollTo().assertIsEnabled()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            val picker = By.pkg("com.google.android.documentsui")
+            // Advance the Compose clock while WorkManager prepares the protected file.
+            compose.waitUntil(60000) { device.hasObject(picker) }
+            device.setOrientationLeft()
+            device.waitForIdle()
+            val name = "$title.pdf"
+            val edit = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 15000)!!
+            edit.text = name
+            if (device.hasObject(By.pkg("com.android.inputmethod.latin"))) device.pressBack()
+            (device.findObject(By.res("com.google.android.documentsui", "action_menu_save"))
+                ?: device.findObject(By.text("SAVE")) ?: device.findObject(By.text("Save")))!!.click()
+            compose.waitUntil(60000) {
+                pdfs.work.getWorkInfosByTag("pdf-$doc").get().count { it.state == androidx.work.WorkInfo.State.SUCCEEDED } == 2
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.persistedUriPermissions.single { permission ->
+                !android.provider.DocumentsContract.isTreeUri(permission.uri) &&
+                    resolver.query(permission.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        it.moveToFirst() && it.getString(0) == name
+                    } == true
+            }.uri
+            try {
+                resolver.openInputStream(uri)!!.use { input -> output.outputStream().use { input.copyTo(it) } }
+                assertEquals(1, pdfs.engine.count(output, "regression-test"))
+                try {
+                    pdfs.engine.count(output)
+                    fail("Activity recreation removed PDF protection")
+                } catch (_: com.itextpdf.kernel.exceptions.BadPasswordException) { }
+            } finally { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+        } finally {
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+            output.delete()
+            runBlocking { pdfs.work.cancelAllWorkByTag("pdf-$doc").result.get(); repo.purgeForTest(doc) }
+        }
+    }
+
     @Test fun documentShareGeneratesPdfSharesMultipleImagesAndExportsBothFormats() {
         val instrumentation=InstrumentationRegistry.getInstrumentation(); val context=instrumentation.targetContext
         val pdfs=EntryPointAccessors.fromApplication(context,PdfWorkerDependencies::class.java).pdfs(); val repo=pdfs.documents
@@ -50,7 +111,7 @@ class DocumentShareTest {
                 context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)!!.use { assertTrue(it.moveToFirst()); assertTrue(it.getString(0).endsWith(".jpg")) }
             }
             device.pressBack(); share(); compose.onNodeWithText("Export PDF").performScrollTo().performClick()
-            assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),15000))
+            compose.waitUntil(60000) { device.hasObject(By.pkg("com.google.android.documentsui")) }
             val name="share-export-${System.nanoTime()}.pdf"
             device.wait(Until.findObject(By.clazz("android.widget.EditText")),10000)!!.text=name
             (device.findObject(By.res("com.google.android.documentsui","action_menu_save")) ?: device.findObject(By.text("SAVE")) ?: device.findObject(By.text("Save")))!!.click()

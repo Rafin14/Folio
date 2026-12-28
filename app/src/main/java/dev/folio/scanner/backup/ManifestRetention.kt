@@ -27,7 +27,7 @@ internal suspend fun manifestGenerations(remote:DriveStore,root:String,folder:Fi
 }
 
 internal fun sameBackupContent(a:BackupManifest,b:BackupManifest):Boolean {
-    fun content(m:BackupManifest)=canonical(m.copy(id="00000000-0000-0000-0000-000000000000",createdAt=0,
+    fun content(m:BackupManifest)=canonicalHash(m.copy(id="00000000-0000-0000-0000-000000000000",createdAt=0,
         assets=m.assets.map { it.copy(remoteId="") }).body())
     return content(a)==content(b)
 }

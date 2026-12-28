@@ -31,6 +31,26 @@ class ReferenceAndUpdateTest {
         assertEquals(2, referenceIndex("3", 3))
     }
 
+    @Test fun cacheCleanupPreservesRecentInstallerHandoffsAndUnknownFiles() {
+        val folder = java.nio.file.Files.createTempDirectory("folio-updates").toFile()
+        try {
+            val now = System.currentTimeMillis()
+            fun create(name: String, old: Boolean = false) = folder.resolve(name).apply {
+                writeText("data")
+                if (old) assertTrue(setLastModified(now - 90_000_000))
+            }
+            val outdated = create("Folio-2.2.12-universal.apk")
+            val skipped = create("Folio-2.2.15-universal.apk", true)
+            val pending = create("Folio-2.2.16-universal.apk")
+            val unrelated = create("other.apk", true)
+            val partial = create("download-101.part", true)
+            val live = create("download-102.part")
+            pruneUpdateCache(folder, "2.2.14", now)
+            listOf(outdated, skipped, partial).forEach { assertFalse(it.exists()) }
+            listOf(pending, unrelated, live).forEach { assertTrue(it.exists()) }
+        } finally { folder.deleteRecursively() }
+    }
+
     @Test fun updateChecksRejectOlderAndPreviewVersions() {
         assertTrue(newerRelease("v2.2.13", "2.2.9"))
         assertTrue(newerRelease("3.0.0", "2.2.13"))

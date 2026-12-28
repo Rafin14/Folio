@@ -71,6 +71,8 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
     var requested by rememberSaveable { mutableStateOf(false) }
     var front by rememberSaveable { mutableStateOf(false) }
     var torch by rememberSaveable { mutableStateOf(false) }
+    var flashAvailable by remember { mutableStateOf(false) }
+    var changingTorch by remember { mutableStateOf(false) }
     var auto by rememberSaveable { mutableStateOf(false) }
     var capturing by remember { mutableStateOf(false) }
     var stable by remember { mutableStateOf(false) }
@@ -121,13 +123,24 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
         }
     }
     DisposableEffect(scanner) { onDispose { attached.set(false); scanner.close() } }
+    fun requestTorch(enabled: Boolean) {
+        changingTorch = true
+        scanner.torch(enabled) { actual, success ->
+            changingTorch = false
+            torch = actual
+            if (!success) model.error.value = "Could not change the torch. Try again."
+        }
+    }
     LaunchedEffect(permitted, front, requestedSize) {
+        changingTorch = false
+        flashAvailable = false
         corners = null; stable = false
         actualSize = null
         if (permitted) scanner.bind(preview, owner, front, requestedSize, { sizes, actual ->
             captureSizes = sizes
             actualSize = actual
-            if (torch) scanner.torch(true, ::failure)
+            flashAvailable = scanner.flashAvailable
+            if (!flashAvailable) torch = false else if (torch) requestTorch(true)
         }, { points, ratio, still -> corners = points; aspect = ratio; stable = still }, ::failure)
     }
     fun capture() {
@@ -212,7 +225,8 @@ fun ScannerScreen(documentId: String, model: LibraryViewModel, back: () -> Unit,
             Text("Scan document",color=scannerColors.onSurface,style=MaterialTheme.typography.labelLarge,maxLines=1,modifier=Modifier.weight(1f).background(scannerColors.surfaceContainerHigh.copy(alpha=.94f),androidx.compose.foundation.shape.CircleShape).padding(horizontal=12.dp,vertical=8.dp).then(if(dev.folio.scanner.BuildConfig.DEBUG) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress={ detectionDebug=!detectionDebug }) } else Modifier))
             if (permitted) ScannerButton({ showSizes = true }, Icons.Outlined.AspectRatio,
                 "Scan resolution", !capturing && !busy)
-            ScannerButton({ torch=!torch; scanner.torch(torch,::failure) },if(torch) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,"Toggle torch")
+            ScannerButton({ requestTorch(!torch) }, if (torch) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                if (flashAvailable) "Toggle torch" else "Torch unavailable", flashAvailable && !changingTorch)
             ScannerButton({ front=!front; torch=false },Icons.Outlined.Cameraswitch,"Switch camera")
         }
         @Composable fun captureButton() {

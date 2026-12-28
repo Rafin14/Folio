@@ -80,6 +80,18 @@ internal class DockBackdrop(val layer: GraphicsLayer, val sampleScale: Float, va
 }
 
 @Composable
+internal fun rememberGalleryBackdrop(grid: androidx.compose.foundation.lazy.grid.LazyGridState): DockBackdrop? {
+    val reveal = LocalGallerySampleWeight.current
+    // A gallery that fits inside its padding never paints beneath the glass.
+    val sample = remember(grid, reveal) {
+        { if (grid.canScrollBackward || grid.canScrollForward) reveal() else 0f }
+    }
+    // Blur needs about one sample per dp. The source and overlaid text stay full size.
+    val scale = (1f / LocalDensity.current.density).coerceIn(.25f, .5f)
+    return rememberDockBackdrop(true, sampleScale = scale, sampleWeight = sample)
+}
+
+@Composable
 internal fun rememberDockBackdrop(visible: Boolean, sampleScale: Float = 1f,
     sampleWeight: () -> Float = { 1f }): DockBackdrop? {
     val glass = LocalFolioBlur.current

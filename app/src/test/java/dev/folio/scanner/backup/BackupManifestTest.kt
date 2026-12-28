@@ -9,6 +9,52 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BackupManifestTest {
+    @Test fun smallBackupsStillUseSchemaFiveAndItsCanonicalChecksum() {
+        val m = fixture().copy(ocr = listOf(OcrResult(pages.first().page.id, "Olá & 世界", 21)))
+        val body = m.body()
+        assertEquals(5, body.getInt("schema"))
+        val old = JSONObject().put("backup", body).put("sha256", sha256(canonical(body).toByteArray()))
+        assertArrayEquals(canonical(old).toByteArray(), m.encode())
+        assertEquals(m.ocr, BackupManifest.decode(m.encode()).ocr)
+    }
+
+    @Test fun oversizedOcrRoundTripsInLocalAndDriveManifestsAndCanBePruned() {
+        val text = "line of extracted text ".repeat(50_000)
+        val rows = pages.map { OcrResult(it.page.id, text, 21, " ".repeat(3_300_000) + "[]") }
+        val m = fixture().copy(ocr = rows)
+        assertTrue(rows.sumOf { it.text.length + it.regions.length } > BackupManifest.MAX_MANIFEST_BYTES)
+        val bytes = m.encode()
+        assertTrue(bytes.size < BackupManifest.MAX_MANIFEST_BYTES)
+        assertEquals(6, JSONObject(String(bytes)).getJSONObject("backup").getInt("schema"))
+        val decoded = BackupManifest.decode(bytes)
+        assertEquals(rows.associateBy { it.pageId }, decoded.ocr.associateBy { it.pageId })
+        assertTrue(sameBackupContent(m, decoded))
+        val local = m.copy(assets = m.assets.map { it.copy(remoteId = "") })
+        assertEquals(decoded.ocr, BackupManifest.decode(local.encode(), remote = false).ocr)
+        val remaining = decoded.withoutPages(setOf(rows.first().pageId))
+        assertEquals(listOf(rows.last()), BackupManifest.decode(remaining.encode()).ocr)
+    }
+
+    @Test fun compressedOcrRejectsDamageAndExcessiveAggregateExpansion() {
+        val data = packOcr(listOf(OcrResult(pages.first().page.id, "x".repeat(1024 * 1024), 21)))
+        invalid { unpackOcr(org.json.JSONArray().put("not-base64"), 1) }
+        invalid { unpackOcr(org.json.JSONArray().put("YWJj"), 1) }
+        invalid { unpackOcr(data, 0) }
+        val repeated = org.json.JSONArray()
+        repeat(MAX_OCR_BYTES / (1024 * 1024)) { repeated.put(data.getString(0)) }
+        invalid { unpackOcr(repeated, repeated.length()) }
+    }
+
+    @Test fun groupedDocumentHashesMatchIncrementalFingerprints() {
+        val folder = Folder(UUID.randomUUID().toString(), "Archive")
+        val empty = doc.copy(id = UUID.randomUUID().toString(), title = "Empty", pageCount = 0)
+        val docs = listOf(doc.copy(folderId = folder.id), empty)
+        val snapshot = LibrarySnapshot(listOf(folder), docs, pages.map { it.page },
+            listOf(OcrResult(pages.last().page.id, "file", 12)))
+        assertEquals(docs.associate { it.id to BackupPlanner.documentFingerprint(snapshot, it) },
+            BackupPlanner.documentFingerprints(snapshot))
+    }
+
     @Test fun stackedFilterRecipeSurvivesBackupValidationAndRoundTrip() {
         val stack = Enhancement("Document").togglePreset("Sharpen").togglePreset("Lighten")
         val manifest = fixture().copy(pages = pages.map { it.copy(page = it.page.copy(enhancement = stack.encode())) })
