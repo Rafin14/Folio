@@ -158,7 +158,7 @@ class PdfReplacementTest {
             Thread.sleep(500)
             if(!device.hasObject(By.text(name))) { clickNative(By.desc("Show roots")); clickNative(By.text("Downloads")) }
             assertTrue("Pick native PDF",clickNative(By.text(name)))
-            device.wait(Until.findObject(By.text("Open")),1000)?.click()
+            device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)^(open|select)$"))),3000)?.click()
             compose.waitUntil(20000) { compose.onAllNodesWithText("Use selected PDF page").filter(isEnabled()).fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty() }
             compose.onNodeWithContentDescription("Next PDF page").performClick()
             compose.waitUntil(20000) { compose.onAllNodesWithContentDescription("Replacement PDF page 2 preview").fetchSemanticsNodes().isNotEmpty() }
@@ -183,7 +183,7 @@ class PdfReplacementTest {
             device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),10000); Thread.sleep(500)
             if(!device.hasObject(By.text(imageName))) { clickNative(By.desc("Show roots")); clickNative(By.text("Downloads")) }
             assertTrue("Pick native image",clickNative(By.text(imageName)))
-            device.wait(Until.findObject(By.text("Open")),1000)?.click()
+            device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)^(open|select)$"))),3000)?.click()
             compose.waitUntil(30000) { compose.onAllNodesWithContentDescription("Crop corners").fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty() }
             compose.onNodeWithText("Confirm crop").performClick(); ready()
             compose.onNodeWithContentDescription("Match Page Size").performClick(); ready(); capture("device-image-natural")

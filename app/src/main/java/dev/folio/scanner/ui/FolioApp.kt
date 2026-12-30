@@ -1394,7 +1394,7 @@ private fun SettingsScreen(updates: FolioUpdates?, theme: String, change: (Strin
                     val panels = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
                     ListItem(headlineContent={ Text("Backup") },supportingContent={ Text("Local backup and Google Drive") },leadingContent={ Icon(Icons.Outlined.CloudUpload,null) },trailingContent={ Icon(Icons.Outlined.ChevronRight,null) },colors=panels,modifier=Modifier.clickable(onClick=backup))
                     MenuSeparator()
-                    ListItem(headlineContent={ Text("Text recognition") },supportingContent={ Text("Offline · English printed documents") },leadingContent={ Icon(Icons.AutoMirrored.Outlined.TextSnippet,null) },trailingContent={ Icon(Icons.Outlined.ChevronRight,null) },colors=panels,modifier=Modifier.clickable(onClick=ocr))
+                    ListItem(headlineContent={ Text("Text recognition") },supportingContent={ Text("Offline OCR · Layout model") },leadingContent={ Icon(Icons.AutoMirrored.Outlined.TextSnippet,null) },trailingContent={ Icon(Icons.Outlined.ChevronRight,null) },colors=panels,modifier=Modifier.clickable(onClick=ocr))
                 }
             }
             AboutFolio(updates)

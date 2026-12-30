@@ -56,6 +56,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
+private enum class AnalysisAction { SelectLayout, Current, Entire, Resume, Figures, Word, Ocr }
+
 @Composable internal fun PdfAnalysisScreen(model:LibraryViewModel,initialTool:String,initialSession:String="",back:()->Unit) {
     val utility=model.utility;val context=LocalContext.current
     val focusManager=androidx.compose.ui.platform.LocalFocusManager.current
@@ -123,13 +125,53 @@ import java.io.File
     fun close() {if(searchOpen) {searchOpen=false;query=""} else if(fullscreen) fullscreen=false else if(session.isNotEmpty()) discard=true else back()}
     BackHandler {close()}
     val screenTitle=when(tool) {"figures"->"Images and figures";"word"->"PDF to Word";else->"OCR PDF"}
+    var pending by rememberSaveable(session) { mutableStateOf<AnalysisAction?>(null) }
+    fun perform(action: AnalysisAction) {
+        when (action) {
+            AnalysisAction.SelectLayout -> ocrMode = OcrMode.LAYOUT_AWARE
+            AnalysisAction.Current, AnalysisAction.Entire -> {
+                ocrOptions = false
+                selected = null
+                val page = pageIndex.takeIf { action == AnalysisAction.Current }
+                val mode = ocrMode
+                model.run { withContext(Dispatchers.IO) {
+                    utility.analyze(session,mode=mode,page=page,rerun=true,replaceOcr=true)
+                } }
+            }
+            AnalysisAction.Resume -> model.run { withContext(Dispatchers.IO) { utility.analyze(session,true) } }
+            else -> {
+                val key = action.name.lowercase()
+                tool=key;selected=null;query="";searchOpen=false;fullscreen=false
+                model.run { withContext(Dispatchers.IO) {
+                    utility.save(session,utility.session(session).put("analysisTool",key))
+                    if (key != "ocr") utility.analyze(session,mode=OcrMode.LAYOUT_AWARE)
+                } }
+            }
+        }
+    }
+    fun request(action: AnalysisAction) {
+        val layout = when (action) {
+            AnalysisAction.Ocr -> false
+            AnalysisAction.Current, AnalysisAction.Entire -> ocrMode == OcrMode.LAYOUT_AWARE
+            AnalysisAction.Resume -> info?.optJSONObject("analysisRequest")?.optString("mode") != OcrMode.FULL_PAGE.name
+            else -> true
+        }
+        if (layout && utility.layoutModel.state.value != dev.folio.scanner.pdfanalysis.LayoutStatus.Ready) pending = action
+        else perform(action)
+    }
+    pending?.let { action ->
+        LayoutDownloadDialog(utility.layoutModel, dismiss = { pending = null }) {
+            pending = null
+            perform(action)
+        }
+    }
     @Composable fun OcrControls() {
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OcrMode.entries.forEach {mode ->FilterChip(ocrMode==mode,{ocrMode=mode},enabled=active==null && exportActive==null,label={Text(mode.label)})}
+                        OcrMode.entries.forEach {mode ->FilterChip(ocrMode==mode,{if(mode==OcrMode.LAYOUT_AWARE) request(AnalysisAction.SelectLayout) else ocrMode=mode},enabled=active==null && exportActive==null,label={Text(mode.label)})}
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick={ocrOptions=false;selected=null;utility.analyze(session,mode=ocrMode,page=pageIndex,rerun=true,replaceOcr=true)},enabled=count>0 && active==null && exportActive==null && !busy) {Text("OCR Current Page")}
-                        Button(onClick={ocrOptions=false;selected=null;utility.analyze(session,mode=ocrMode,rerun=true,replaceOcr=true)},enabled=count>0 && active==null && exportActive==null && !busy) {Text("OCR Entire Document")}
+                        OutlinedButton(onClick={request(AnalysisAction.Current)},enabled=count>0 && active==null && exportActive==null && !busy) {Text("OCR Current Page")}
+                        Button(onClick={request(AnalysisAction.Entire)},enabled=count>0 && active==null && exportActive==null && !busy) {Text("OCR Entire Document")}
                     }
     }
     Scaffold(modifier=Modifier.imePadding(),topBar={FolioTopBar(title={Text(if(fullscreen) "Extracted text" else screenTitle)},navigationIcon={IconButton(onClick=::close) {Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back")}},actions={
@@ -140,7 +182,12 @@ import java.io.File
             FolioOverflowButton("Analysis tools", { toolsMenu = true })
             FolioOverflowMenu(toolsMenu,{toolsMenu=false},screenTitle) {
 
-                listOf("OCR PDF" to "ocr","Images and figures" to "figures","PDF to Word" to "word").forEach {(label,key) ->FolioMenuItem(label=label,enabled=active==null && exportActive==null,onClick={tool=key;selected=null;query="";searchOpen=false;fullscreen=false;toolsMenu=false;model.run {withContext(Dispatchers.IO) {utility.save(session,utility.session(session).put("analysisTool",key));if(key!="ocr") utility.analyze(session,mode=OcrMode.LAYOUT_AWARE)}}})}
+                listOf("OCR PDF" to AnalysisAction.Ocr, "Images and figures" to AnalysisAction.Figures, "PDF to Word" to AnalysisAction.Word).forEach { (label, action) ->
+                    FolioMenuItem(label=label, enabled=active==null && exportActive==null && !busy, onClick={
+                        toolsMenu=false
+                        request(action)
+                    })
+                }
                 if (compact && tool=="ocr") {
 
                     FolioMenuItem(label="Copy all text",enabled=ready,onClick={
@@ -188,9 +235,9 @@ import java.io.File
                 val failure=jobs.firstOrNull {it.id.toString()==info?.optString("analysisWorkId") && it.state in listOf(androidx.work.WorkInfo.State.FAILED,androidx.work.WorkInfo.State.CANCELLED)}
                 if(failure!=null && active==null) Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
                     Text(failure.outputData.getString("error") ?: "Analysis interrupted. Completed pages are retained.",Modifier.weight(1f),color=MaterialTheme.colorScheme.error)
-                    TextButton(onClick={utility.analyze(session,true)}) {Text("Retry CPU")}
+                    TextButton(onClick={request(AnalysisAction.Resume)}) {Text("Retry CPU")}
                 }
-                if(active==null && !ready && failure==null && jobs.any { it.state.isFinished }) TextButton(onClick={utility.analyze(session,true)}) {Text("Resume analysis")}
+                if(active==null && !ready && failure==null && jobs.any { it.state.isFinished }) TextButton(onClick={request(AnalysisAction.Resume)}) {Text("Resume analysis")}
                 if(exportRequest?.optString("state")=="complete" && exportActive==null) {
                     Text("Export verified in device storage",Modifier.padding(horizontal=16.dp),color=MaterialTheme.colorScheme.primary)
                     if(exportRequest?.optString("type")=="word") Text("${exportRequest!!.optInt("paragraphs")} paragraphs · ${exportRequest!!.optInt("tables")} tables · ${exportRequest!!.optInt("figuresCount")} figures",Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
@@ -236,7 +283,7 @@ import java.io.File
             }
         }
     }
-    if(ocrOptions) FolioSheet(onDismissRequest={ocrOptions=false}) {
+    if(ocrOptions && pending == null) FolioSheet(onDismissRequest={ocrOptions=false}) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("OCR options",style=MaterialTheme.typography.titleMedium)
             OcrControls()

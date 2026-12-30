@@ -1,6 +1,6 @@
 # Models & offline OCR
 
-Folio includes its scanner, OCR and PDF layout models. Document detection and text recognition run on the device without a model download or an online OCR service.
+Folio bundles scanner and standard OCR models. Document detection and text recognition run on the device without a model download or an online OCR service.
 
 ## Document detection
 
@@ -33,9 +33,13 @@ Layout analysis can require substantial memory. Pages are processed incrementall
 
 Word conversion reconstructs supported ruled tables as editable cells. Ambiguous or unruled tables fall back to editable text with a warning. Layout reconstruction is best effort.
 
-## Bundled model files
+The [optional ONNX model](https://huggingface.co/alex-dinh/PP-DocLayoutV3-ONNX/tree/7952bce3e684c7aa90aa7bf47798e8efae3c0921) downloads only after confirmation. Folio verifies the size and SHA-256 before moving the file into private storage excluded from backups. It reuses a verified copy from an earlier installation. Manage the download in **Settings → Text recognition**.
 
-Paths below are relative to `app/src/main/assets/models/`.
+The download runs as a foreground data transfer while you use other apps. Cancel from Text recognition or the notification when available. After a network interruption, select Retry to start again. If Android ends the process, Folio removes the incomplete file on the next startup.
+
+## Model files
+
+Bundled paths are relative to `app/src/main/assets/models/`. The optional `layout/` file lives under `noBackupFilesDir/models/` on the device.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |

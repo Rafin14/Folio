@@ -1,5 +1,28 @@
 # Folio release notes
 
+## [2.2.16](https://github.com/Rafin14/Folio/releases/tag/v2.2.16)
+
+### A smaller download
+
+The universal APK is about 186 MB, down from 500 MB. It still supports all four Android architectures. Scanning, automatic text recognition and Full Page OCR work offline from the first launch.
+
+### Optional PDF layout tools
+
+Layout-Aware OCR, Extract Images and Figures, and PDF to Word share a 130.5 MB model. Folio asks before downloading it from Hugging Face. Your documents stay on your device.
+
+- Download the model when prompted, or use **Settings → Text recognition** to download or remove it.
+- Folio reuses a verified model from an earlier installation. Once installed, the tools work offline.
+- You can switch apps during the download. If it is interrupted, tap Retry to start again.
+- Removing the model keeps your documents and recognized text.
+
+### Saving PDFs
+
+After you save an imported PDF to Folio, Back now checks the saved document state before asking whether to discard it. Unsaved imports still ask for confirmation.
+
+### How to update
+
+Open **Settings → Check for updates**, or install the [universal APK](https://github.com/Rafin14/Folio/releases/tag/v2.2.16) over your existing GitHub version. Keep Folio installed to retain your library.
+
 ## [2.2.15](https://github.com/Rafin14/Folio/releases/tag/v2.2.15)
 
 ### Password-protected PDF exports

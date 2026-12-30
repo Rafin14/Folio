@@ -45,6 +45,7 @@ class InitialPdfImportTest {
             UiDevice.getInstance(inst).takeScreenshot(File(context.getExternalFilesDir(null),"import-gallery-${if(saveFirst) "saved" else "initial"}.png"))
             compose.onNodeWithContentDescription("Back").performClick()
             if(!saveFirst) {
+                compose.waitUntil(10000) { compose.onAllNodesWithText("Cancel Import?").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Cancel Import?").assertIsDisplayed()
                 compose.onNodeWithText("Keep Importing").performClick()
                 compose.onNodeWithText("Save to Folio").assertExists()

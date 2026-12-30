@@ -113,6 +113,7 @@ fun OcrSettingsScreen(model:LibraryViewModel,back:()->Unit) {
                 ListItem(headlineContent={ Text("Automatic OCR") },supportingContent={ Text("Recognize newly accepted pages in the background") },trailingContent={ Switch(automatic,model.ocr::automatic) },
                     colors=ListItemDefaults.colors(containerColor=androidx.compose.ui.graphics.Color.Transparent))
             }
+            LayoutModelSettings(model.utility.layoutModel)
             Text("English printed text · PP-OCRv6_small",style=MaterialTheme.typography.titleMedium)
             Text("Recognition works offline. Handwriting, mathematics and other languages are not supported Folio capabilities. Authorized Drive backups include stored extracted text.",color=MaterialTheme.colorScheme.onSurfaceVariant)
             FolioPanel {

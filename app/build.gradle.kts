@@ -61,8 +61,8 @@ android {
             "dev.folio.scanner.play" else "dev.folio.scanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "2.2.15"
+        versionCode = 20
+        versionName = "2.2.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
         val webClient = local.getProperty("folio.google.webClientId", "").trim()
@@ -70,7 +70,11 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$webClient\"")
     }
     buildFeatures { compose = true; buildConfig = true }
-    androidResources { noCompress += "onnx" }
+    androidResources {
+        noCompress += "onnx"
+        // Also exclude stale LFS checkouts when building over a previous release.
+        ignoreAssetsPatterns += "PP-DocLayoutV3.onnx"
+    }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     // The Play package must use the Play Store for updates.
@@ -103,6 +107,13 @@ android {
     if (providers.gradleProperty("folio.releaseArmOnly").orNull == "true") {
         // Split selection alone does not filter dependency libraries in the universal APK.
         packaging { jniLibs.excludes += setOf("**/x86/**", "**/x86_64/**") }
+    }
+    // Universal APKs contain four architectures. Extract only the device's libraries
+    // at install time. Play bundles keep direct loading and per-device ABI delivery.
+    if (providers.gradleProperty("folio.localDelivery").orNull == "true" &&
+        providers.gradleProperty("folio.playSideBySide").orNull != "true" &&
+        providers.gradleProperty("folio.playBundle").orNull != "true") {
+        packaging { jniLibs.useLegacyPackaging = true }
     }
     signingConfigs {
         create("privateRelease") {

@@ -38,17 +38,19 @@ class BackupUiTest {
         }
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Google Drive Backup").performScrollTo().performClick()
-        compose.onNodeWithText("Not connected").assertIsDisplayed()
-        compose.onNodeWithText("Sign in with Google").assertIsDisplayed()
-        compose.onNodeWithText("Back Up Now").assertDoesNotExist()
-        compose.activityRule.scenario.recreate()
-        compose.onNodeWithText("Not connected").assertIsDisplayed()
-        if(BuildConfig.GOOGLE_WEB_CLIENT_ID.isEmpty()) {
-            compose.onNodeWithText("Sign in with Google").performClick()
-            compose.waitUntil(10000) { compose.onAllNodesWithText("Google sign-in is not configured.",substring=true).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Google sign-in is not configured.",substring=true).performScrollTo().assertIsDisplayed()
+        fun assertDisconnected() {
+            compose.onNodeWithText("Not connected").assertIsDisplayed()
+            if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) {
+                compose.onNodeWithText("Google Drive isn’t configured", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("Sign in with Google").assertDoesNotExist()
+            } else {
+                compose.onNodeWithText("Sign in with Google").assertIsDisplayed()
+            }
             compose.onNodeWithText("Back Up Now").assertDoesNotExist()
         }
+        assertDisconnected()
+        compose.activityRule.scenario.recreate()
+        assertDisconnected()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("Back").performClick()

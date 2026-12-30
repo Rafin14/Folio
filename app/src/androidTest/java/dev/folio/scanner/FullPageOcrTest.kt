@@ -78,18 +78,30 @@ class FullPageOcrTest {
             compose.activityRule.scenario.onActivity {activity ->val model=ViewModelProvider(activity)[LibraryViewModel::class.java]
                 activity.setContent {FolioTheme("Light") {PdfAnalysisScreen(model,"ocr",id) {}}}}
             compose.waitUntil(15000) {compose.onAllNodesWithText("Page result: Full Page OCR").fetchSemanticsNodes().isNotEmpty()}
+            suspend fun runCurrentPage() {
+                val previous = utility.session(id).getString("analysisWorkId")
+                compose.onNodeWithText("OCR Current Page").performClick()
+                compose.waitUntil(10000) { utility.session(id).getString("analysisWorkId") != previous }
+                assertEquals(1,utility.session(id).getJSONObject("analysisRequest").getInt("page"))
+                await(UUID.fromString(utility.session(id).getString("analysisWorkId")))
+            }
             compose.onNodeWithContentDescription("Next page").performClick()
-            compose.onNodeWithText("OCR Current Page").performClick()
-            assertEquals(1,utility.session(id).getJSONObject("analysisRequest").getInt("page"))
-            await(UUID.fromString(utility.session(id).getString("analysisWorkId")))
+            runCurrentPage()
             assertArrayEquals(checkpoints[0],File(folder,"full-ocr-0.json").readBytes())
             compose.waitUntil(15000) {compose.onAllNodes(hasText("Layout-Aware OCR",substring=false) and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
             compose.onNodeWithText("Layout-Aware OCR",substring=false).performClick()
-            compose.onNodeWithText("OCR Current Page").performClick()
-            await(UUID.fromString(utility.session(id).getString("analysisWorkId")))
-            assertFalse(File(folder,"full-ocr-1.json").exists())
+            if (LayoutModel.valid(LayoutModel.file(context))) {
+                compose.waitUntil(10000) { compose.onAllNodes(hasText("Layout-Aware OCR") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+                runCurrentPage()
+                assertFalse(File(folder,"full-ocr-1.json").exists())
+                assertEquals(OcrMode.LAYOUT_AWARE,AnalysisPage.parse(JSONObject(ocrResultFile(folder,1).readText())).mode)
+            } else {
+                compose.onNodeWithText("Download").assertIsDisplayed()
+                compose.onNodeWithText("Cancel").performClick()
+                compose.onNode(hasText("Full Page OCR") and isSelected()).assertIsDisplayed()
+                assertTrue(File(folder,"full-ocr-1.json").exists())
+            }
             assertArrayEquals(checkpoints[0],File(folder,"full-ocr-0.json").readBytes())
-            assertEquals(OcrMode.LAYOUT_AWARE,AnalysisPage.parse(JSONObject(ocrResultFile(folder,1).readText())).mode)
             listOf("Light","Dark","AMOLED").forEach {theme ->
                 compose.activityRule.scenario.onActivity {activity ->val model=ViewModelProvider(activity)[LibraryViewModel::class.java]
                     activity.setContent {key(theme) {FolioTheme(theme) {PdfAnalysisScreen(model,"ocr",id) {}}}}}

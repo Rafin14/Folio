@@ -1,6 +1,10 @@
 package dev.folio.scanner
 
 import android.app.Application
+import dev.folio.scanner.pdfanalysis.LayoutModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import dagger.hilt.android.HiltAndroidApp
 
 @HiltAndroidApp
@@ -11,6 +15,7 @@ class FolioApplication : Application() {
         super.onCreate()
         val process=if(android.os.Build.VERSION.SDK_INT>=28) getProcessName() else java.io.File("/proc/self/cmdline").readText().trimEnd('\u0000')
         if(process!=packageName) return
+        CoroutineScope(Dispatchers.IO).launch { LayoutModel.cleanInterruptedDownload(this@FolioApplication) }
         backups.get().start()
         ocr.get().start()
         dev.folio.scanner.data.TrashCleanupWorker.schedule(this)

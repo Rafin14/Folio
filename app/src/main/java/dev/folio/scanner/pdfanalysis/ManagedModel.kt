@@ -22,10 +22,11 @@ class ManagedModel(private val context:Context,private val asset:String,private 
  private val choices=when(mode) { "CPU" -> listOf("CPU");"XNNPACK" -> listOf("XNNPACK","CPU");"GPU" -> listOf("WEBGPU","CPU"); else -> listOf("WEBGPU","NNAPI","CPU") }
  private fun notifyStage(message:String) {if(dev.folio.scanner.BuildConfig.DEBUG) {val trace=File(context.noBackupFilesDir,"provider-trace.txt");if(trace.length()>65536) trace.writeText("");trace.appendText(message+"\n")};progress(message)}
  private fun now()=android.os.SystemClock.elapsedRealtime()
- private fun modelFile():File {
-  val out=File(context.noBackupFilesDir,asset).apply { parentFile!!.mkdirs() }
-  if(!out.exists() || dev.folio.scanner.backup.hashFile(out)!="d24809294b2f9f1a9a2767043a64df2714b66e5be056887be2233d1117d784f6") {val tmp=File(out.path+".writing");context.assets.open(asset).use { input -> tmp.outputStream().use { input.copyTo(it,65536) } };check(dev.folio.scanner.backup.hashFile(tmp)=="d24809294b2f9f1a9a2767043a64df2714b66e5be056887be2233d1117d784f6");check(tmp.renameTo(out))}
-  return out
+ // The inference service is a separate process. Verify once per detector, including retries.
+ private val modelFile by lazy {
+  LayoutModel.file(context).also {
+   check(LayoutModel.valid(it)) { "Layout model missing or damaged. Download it in Settings → Text recognition." }
+  }
  }
  private fun openNext() {
   while(candidateIndex<choices.size) {
@@ -46,7 +47,7 @@ class ManagedModel(private val context:Context,private val asset:String,private 
      "XNNPACK" -> opts.addXnnpack(mapOf("intra_op_num_threads" to "2"))
     }
     opts.enableProfiling(File(context.cacheDir,"provider-${UUID.randomUUID()}").path)
-    session=env.createSession(modelFile().path,opts);profilePending=true;loadMs+=now()-start
+    session=env.createSession(modelFile.path,opts);profilePending=true;loadMs+=now()-start
     attempts+="$requested: initialized (execution not yet verified)";return
    } catch(e:OrtException) {loadMs+=now()-start;attempts+="$requested: initialization failed ${e.code}";disposeSession()}
   }

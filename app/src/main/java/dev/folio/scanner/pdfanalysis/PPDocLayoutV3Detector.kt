@@ -9,7 +9,7 @@ import org.opencv.imgproc.Imgproc
 
 data class LayoutResult(val regions:List<LayoutDetection>,val preprocessMs:Long,val inferenceMs:Long,val postprocessMs:Long,val totalMs:Long)
 class PPDocLayoutV3Detector(context:Context,mode:String,skipGpu:Boolean=false,progress:(String)->Unit={}):AutoCloseable {
- val model=ManagedModel(context,"models/layout/PP-DocLayoutV3.onnx",mode,skipGpu,progress)
+ val model=ManagedModel(context,LayoutModel.PATH,mode,skipGpu,progress)
  // The service serializes detection. Each tensor is consumed before detect returns.
  private val bytes=ByteArray(800*800*3)
  private val input=FloatArray(bytes.size)

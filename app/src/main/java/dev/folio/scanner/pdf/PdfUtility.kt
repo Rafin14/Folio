@@ -27,6 +27,7 @@ import javax.inject.Singleton
 /** Temporary utility sessions and resumable exports, never Folio documents or Room pages. */
 @Singleton
 class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val engine:PdfEngine,val documents:DocumentRepository,val pipeline:dev.folio.scanner.processing.ImagePipeline) {
+    internal val layoutModel by lazy { dev.folio.scanner.pdfanalysis.LayoutModelStore(context) }
     private val processing=Mutex()
     private val resourceLocks=Array(32) {Mutex()}
     suspend fun <T> withSessionResources(id:String,action:suspend ()->T):T =

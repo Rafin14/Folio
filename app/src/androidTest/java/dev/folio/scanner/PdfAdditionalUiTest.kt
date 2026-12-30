@@ -97,19 +97,25 @@ class PdfAdditionalUiTest {
         }
     }
 
+    private val documentsUi = By.pkg(java.util.regex.Pattern.compile("com\\.(google\\.)?android\\.documentsui"))
+
+    private fun selectFromStorage() {
+        waitText("Select from Storage")
+        compose.onNodeWithText("Select from Storage").performClick()
+        // The source dialog launches DocumentsUI on completion of its exit animation.
+        compose.waitForIdle()
+    }
+
     @Test fun everyPdfToolOpensNativeDocumentsAndCancelKeepsLibraryUnchanged() {
         val device=UiDevice.getInstance(inst); val before=runBlocking { repo.dao.allDocuments() }
         compose.onNodeWithText("PDF workspace").performClick()
         listOf("Split PDF","Merge PDF","PDF to Image","Edit PDF").forEach { tool ->
             compose.onNodeWithText(tool,substring=false).performScrollTo().performClick()
-            run {
-                waitText("Select from Storage")
-                compose.onNodeWithText("Select from Storage").performClick()
-            }
-            assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),15000))
+            selectFromStorage()
+            assertTrue(device.wait(Until.hasObject(documentsUi),15000))
             device.waitForIdle()
             assertTrue("$tool opens Documents on this supported platform",device.wait(Until.hasObject(By.text("Documents")),10000))
-            repeat(4) { if(device.hasObject(By.pkg("com.google.android.documentsui"))) { device.pressBack(); device.waitForIdle() } }
+            repeat(4) { if(device.hasObject(documentsUi)) { device.pressBack(); device.waitForIdle() } }
             waitText("Split PDF")
         }
         assertEquals(before,runBlocking { repo.dao.allDocuments() })
@@ -123,10 +129,11 @@ class PdfAdditionalUiTest {
         assertTrue(utility.rememberDestination("pdf",tree)); var session=""; var output:Uri?=null
         fun pdf(name:String,count:Int):Uri { val uri=DocumentsContract.createDocument(resolver,folder,"application/pdf",name)!!; resolver.openOutputStream(uri,"w")!!.use { out -> com.itextpdf.kernel.pdf.PdfDocument(com.itextpdf.kernel.pdf.PdfWriter(out)).use { p -> repeat(count) { p.addNewPage() } } }; return uri }
         fun choose(name:String) {
-            waitText("Select from Storage");compose.onNodeWithText("Select from Storage").performClick()
-            assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),15000)); device.waitForIdle()
+            selectFromStorage()
+            assertTrue(device.wait(Until.hasObject(documentsUi),15000)); device.waitForIdle()
             device.findObject(By.desc("Show roots"))?.click(); device.waitForIdle(); device.wait(Until.hasObject(By.text("Folio test files")),10000); device.findObject(By.text("Folio test files")).click(); device.waitForIdle()
             device.wait(Until.hasObject(By.text(label)),10000); device.findObject(By.text(label)).click(); device.waitForIdle(); device.wait(Until.hasObject(By.text(name)),10000); device.findObject(By.text(name)).click()
+            device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)^(open|select)$"))),3000)?.click()
             waitText("Add PDF")
         }
         try {

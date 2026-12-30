@@ -27,6 +27,7 @@ import androidx.work.WorkInfo
 import dev.folio.scanner.pdf.*
 import dev.folio.scanner.pdfanalysis.analyze
 import dev.folio.scanner.pdfanalysis.OcrMode
+import dev.folio.scanner.pdfanalysis.LayoutStatus
 import dev.folio.scanner.data.Page
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -113,6 +114,15 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     }
     var kind by rememberSaveable { mutableStateOf(if(initialSession.isEmpty()) "" else "edit") }
     var chooseSource by rememberSaveable { mutableStateOf(false) }
+    var requestLayout by rememberSaveable { mutableStateOf(false) }
+    var inputMode by rememberSaveable { mutableStateOf(OcrMode.FULL_PAGE) }
+    val layoutStore by remember(utility) { lazy { utility.layoutModel } }
+    fun selectAnalysis(key: String) {
+        val installed = layoutStore.state.value == LayoutStatus.Ready
+        // A background integrity check must not change the default between openings.
+        inputMode = OcrMode.FULL_PAGE
+        if (key == "ocr" || installed) chooseSource = true else requestLayout = true
+    }
     var chooseManaged by rememberSaveable { mutableStateOf(false) }
     var savedFolio by rememberSaveable { mutableStateOf(false) }
     var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -229,20 +239,17 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
         if(sessionId.isNotEmpty() && kind=="edit" && !gallery && !choosingExport) {gallery=true;return}
         if(sessionId.isEmpty()) { back(); return }
         if(working || (kind == "split" && splitEdited)) { unsaved=true; return }
-        if(importIntoFolio && session?.has("initialImportDocument")==true) {
-            if(!session.optBoolean("initialImportSaved")) {cancelImport=true;return}
-            val id=sessionId
-            if(session.optBoolean("dirty")) {unsaved=true;return}
-            model.run { leaveSession(id) }
-            return
-        }
+        val id = sessionId
         model.run {
-            val discardId=sessionId
-            val dirty=withContext(Dispatchers.IO) { utility.session(discardId).optBoolean("dirty") }
-            if(dirty) unsaved=true else {
-                // Keep the outgoing gallery composed during pop. Clearing its id
-                // would reveal the workspace menu underneath the fading document.
-                leaveSession(discardId)
+            // A gallery callback can outlive the metadata it was composed with.
+            // Read both flags from the committed session after any pending save.
+            val latest = withContext(Dispatchers.IO) { utility.session(id) }
+            if (id != sessionId || leaving) return@run
+            when {
+                importIntoFolio && latest.has("initialImportDocument") &&
+                    !latest.optBoolean("initialImportSaved") -> cancelImport = true
+                latest.optBoolean("dirty") -> unsaved = true
+                else -> leaveSession(id)
             }
         }
     }
@@ -294,7 +301,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
         withContext(Dispatchers.IO) {
             try {
                 utility.save(id,utility.session(id).put("kind","analysis").put("analysisTool",tool))
-                utility.analyze(id,mode=OcrMode.LAYOUT_AWARE,replaceOcr=tool=="ocr")
+                utility.analyze(id,mode=if (tool == "ocr") inputMode else OcrMode.LAYOUT_AWARE,replaceOcr=tool=="ocr")
             } catch (failure:Exception) {
                 withContext(kotlinx.coroutines.NonCancellable) { utility.cancelAndDiscard(id) }
                 throw failure
@@ -410,7 +417,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
                 }) sourcePages else emptyList()
         }
         Box(Modifier.fillMaxSize().then(folioSectionEntrance(gallery, animateInitial = false))) {
-        if(gallery) PdfPageGallery(sessionId,pageState,pdfFileStem(session.getJSONArray("names").getString(0)),session.has("folioDocument"),model,selectedPdfPage,::close,saveToFolio=if(importIntoFolio && session.has("initialImportDocument") && (!session.optBoolean("initialImportSaved") || session.optBoolean("dirty"))) { {val id=sessionId;model.run {utility.persistInitialImport(id);savedFolio=true;revision++}} } else null,saving=busy,reordered={ordered -> val activeId=pageState.getOrNull(selectedPdfPage)?.id;selectedPdfPage=ordered.indexOfFirst {it.id==activeId}.coerceAtLeast(0);revision++},searchMatch=searchMatch,sourcePages=storedPages,galleryReady=galleryReady) {index -> selectedPdfPage=index;searchMatch=false;gallery=false}
+        if(gallery) PdfPageGallery(sessionId,pageState,pdfFileStem(session.getJSONArray("names").getString(0)),session.has("folioDocument"),model,selectedPdfPage,{ close() },saveToFolio=if(importIntoFolio && session.has("initialImportDocument") && (!session.optBoolean("initialImportSaved") || session.optBoolean("dirty"))) { {val id=sessionId;model.run {utility.persistInitialImport(id);savedFolio=true;revision++}} } else null,saving=busy,reordered={ordered -> val activeId=pageState.getOrNull(selectedPdfPage)?.id;selectedPdfPage=ordered.indexOfFirst {it.id==activeId}.coerceAtLeast(0);revision++},searchMatch=searchMatch,sourcePages=storedPages,galleryReady=galleryReady) {index -> selectedPdfPage=index;searchMatch=false;gallery=false}
         else PdfUtilityEditor(sessionId,pageState,model,::close,{ choosingExport=true },{ revision++ },initialPage=selectedPdfPage,showGallery={gallery=true},pageSelected={selectedPdfPage=it})
         }
     } else Scaffold(modifier=Modifier.workspaceSwipe(sessionId.isEmpty() && !busy && !chooseSource && !chooseManaged && !chooseDocs && !licenses,false,back),topBar={ Box(motion.fillMaxWidth()) { FolioTopBar(title={ Text(if (splitCount != null) "Split PDF" else "PDF workspace") },navigationIcon={ IconButton(onClick=::close,enabled=!busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back") } },actions={if(sessionId.isNotEmpty()) Box {
@@ -460,7 +467,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
                 }
                 if(completed) item { Text(savedFolder?.let { "PDFs saved in $it" } ?: "Export verified in device storage",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.titleSmall) }
                 items(listOf("Split PDF" to "split","Merge PDF" to "merge","Image to PDF" to "images","PDF to Image" to "raster","Edit PDF" to "edit","Generate PDF" to "generate","OCR PDF" to "ocr","Extract Images and Figures" to "figures","PDF to Word" to "word")) { (label,key) ->
-                    Surface(onClick={ completed=false; libraryReceipt=""; splitReceipt=null; kind=key; addingMerge=false; when(key) { "ocr","figures","word","edit","split","merge","raster","generate" -> chooseSource=true; "images" -> imageInput.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)); else -> pdfInput.launch(arrayOf("application/pdf")) } },enabled=!busy,shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha=.94f),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
+                    Surface(onClick={ completed=false; libraryReceipt=""; splitReceipt=null; kind=key; addingMerge=false; when(key) { "ocr","figures","word" -> selectAnalysis(key); "edit","split","merge","raster","generate" -> chooseSource=true; "images" -> imageInput.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)); else -> pdfInput.launch(arrayOf("application/pdf")) } },enabled=!busy,shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha=.94f),border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
                         Row(Modifier.fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.CenterVertically) { Icon(when(key) { "edit" -> Icons.Outlined.Edit; "images" -> Icons.Outlined.PhotoLibrary; "raster" -> Icons.Outlined.Image; "generate" -> Icons.Outlined.Description; else -> Icons.Outlined.PictureAsPdf },null,tint=MaterialTheme.colorScheme.primary); Text(label,Modifier.weight(1f).padding(start=16.dp),style=MaterialTheme.typography.titleMedium); Icon(Icons.Outlined.ChevronRight,null) }
                     }
                 }
@@ -529,7 +536,12 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
         },
         dismissButton={TextButton(::clearPicker,enabled=!busy) { Text("Cancel") }}
     )
-    if(chooseSource) PdfSourceDialog(when(kind) {
+    if (requestLayout) LayoutDownloadDialog(layoutStore, dismiss = { requestLayout = false }) {
+        requestLayout = false
+        inputMode = OcrMode.LAYOUT_AWARE
+        chooseSource = true
+    }
+    if(chooseSource && !requestLayout) PdfSourceDialog(when(kind) {
         "split" -> "Split PDF"
         "merge" -> if(addingMerge) "Add PDF" else "Merge PDF"
         "raster" -> "PDF to Image"
@@ -541,7 +553,21 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     },::pickDevice,{
         chooseSource=false
         if(kind=="generate") chooseDocs=true else chooseManaged=true
-    },{ chooseSource=false })
+    },{ chooseSource=false }, options = if (kind != "ocr") null else ({
+        val status by layoutStore.state.collectAsStateWithLifecycle()
+        Column {
+            OcrMode.entries.reversed().forEach { mode ->
+                FilterChip(inputMode == mode, onClick = {
+                    if (mode == OcrMode.LAYOUT_AWARE && status != LayoutStatus.Ready) requestLayout = true
+                    else inputMode = mode
+                }, label = { Text(mode.label) }, leadingIcon = {
+                    if (inputMode == mode) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp))
+                    else if (mode == OcrMode.LAYOUT_AWARE && status != LayoutStatus.Ready)
+                        Icon(Icons.Outlined.Download, "Download layout model", Modifier.size(18.dp))
+                })
+            }
+        }
+    }))
     if(chooseManaged) {
         if(analysis) FolioPageChooser(model,false,{chooseManaged=false},selectDocument=::acceptFolio) {}
         else ManagedPdfChooser(model,{chooseManaged=false},::acceptFolio)

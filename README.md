@@ -8,9 +8,9 @@
 
 </div>
 
-## [Folio 2.2.15](https://github.com/Rafin14/Folio/releases/tag/v2.2.15)
+## [Folio 2.2.16](https://github.com/Rafin14/Folio/releases/tag/v2.2.16)
 
-This update fixes password-protected PDF exports and improves folder search, page selection, printing and backups. [See what changed and how to update](CHANGELOG.md).
+The universal APK is about 63% smaller. Scanning and Full Page OCR work offline from the first launch. Download the optional PDF layout model when you need it. [See what changed and how to update](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 
@@ -46,6 +46,8 @@ PDF replacement accepts an image or a selected PDF page, with a live **Match Pag
 The PDF Workspace can use device files independently of the library. Exports leave the original device PDF intact. Device and imported Folio PDFs open in a page gallery before editing. An initial import is saved only with **Save to Folio**; Back offers **Keep Importing** or **Discard Import**. The gallery supports grid/list views, individual or select-all page selection, and **Print**, **Share**, and **Export**. Selected outputs follow the current gallery order; without a selection, printing and exporting include every page. Long-press drag reorders pages when selection is inactive.
 
 Returning from the editor to the gallery keeps the working copy and refreshes changed thumbnails. A warning appears when leaving a gallery with unsaved edits. Imported Folio PDFs can be explicitly saved to storage, overwritten transactionally in Folio, or saved as a new Folio PDF. The editor supports bounded pinch zoom and panning with aligned drawings. PDF editing is page manipulation and drawing, not editing existing PDF text.
+
+Layout-Aware OCR, Extract Images and Figures, and PDF to Word share an optional 130.5 MB model. Download it once from Hugging Face when prompted or manage it in **Settings → Text recognition**. These tools then work offline.
 
 **OCR PDF search** finds words and phrases across processed pages without running recognition again. Previous/next navigation wraps through the matches and updates both selectable text and the page preview. Layout-Aware results highlight the matching layout blocks; Full Page results use stored text-line boundaries. Preview highlights remain aligned while zooming and panning. These are region highlights, not estimated word-level boxes.
 
