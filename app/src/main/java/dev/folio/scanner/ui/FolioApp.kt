@@ -441,6 +441,28 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
         pendingImport = uris.map { it.toString() }
     }
     val libraryLifecycle = LocalLifecycleOwner.current.lifecycle
+    var wrongPassword by remember { mutableStateOf(false) }
+    var readyImport by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(readyImport, libraryLifecycle) {
+        val session = readyImport ?: return@LaunchedEffect
+        libraryLifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+        readyImport = null
+        importedPdf(session)
+    }
+    fun reviewImport(file: String, password: String = "") {
+        model.run {
+            val id = try {
+                model.utility.open("edit", listOf(android.net.Uri.parse(file)), password, initialImport = true)
+            } catch (_: com.itextpdf.kernel.exceptions.BadPasswordException) {
+                wrongPassword = password.isNotEmpty()
+                importUris = listOf(file)
+                return@run
+            }
+            importUris = emptyList()
+            importPassword = ""
+            readyImport = id
+        }
+    }
     LaunchedEffect(pendingImport, libraryLifecycle) {
         val files = pendingImport
         if (files.isEmpty()) return@LaunchedEffect
@@ -461,7 +483,7 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
             if (hasPdf && files.size != 1) model.error.value = "Choose one PDF, or several images."
             else {
                 importPdf = hasPdf
-                importUris = files
+                if (hasPdf) reviewImport(files.single()) else importUris = files
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -1067,8 +1089,24 @@ private fun LibraryScreen(state: LibraryState, busy: Boolean, model: LibraryView
     val chosen=selection.mapNotNull { id -> state.documents.find { it.id==id } }
     if(selectionShare && chosen.isNotEmpty()) MultiDocumentShareSheet(chosen,model) { selectionShare=false }
     if(selectionDelete) FolioDialog(onDismissRequest={ selectionDelete=false },title={ Text("Move ${chosen.size} documents to Recycle Bin?") },text={ Text("Their pages stay available for restoration. Cloud backups remain until permanent deletion.") },confirmButton={ TextButton(colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick={ model.run { chosen.forEach { model.repository.delete(it.id) }; selectionDelete=false; selection=emptyList() } }) { Text("Move to Recycle Bin") } },dismissButton={ TextButton(onClick={ selectionDelete=false }) { Text("Cancel") } })
-    if(importUris.isNotEmpty() && importPdf) FolioDialog(onDismissRequest={ importUris=emptyList(); importPassword="" },title={ Text("Review PDF before import") },text={ Column(verticalArrangement=Arrangement.spacedBy(8.dp)) { Text("Review your PDF, then choose Save to Folio. Leaving an unsaved import asks for confirmation. Your source file stays intact."); OutlinedTextField(importPassword,{ importPassword=it },label={ Text("Owner password, if needed") },visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),singleLine=true) } },confirmButton={ Button(enabled=!busy,onClick={ val uri=android.net.Uri.parse(importUris.single()); val secret=importPassword; model.run { val id=model.utility.open("edit",listOf(uri),secret,initialImport=true); importUris=emptyList(); importPassword=""; importedPdf(id) } }) { Text("Review PDF") } },dismissButton={ TextButton(onClick={ importUris=emptyList(); importPassword="" }) { Text("Cancel") } })
-    if(importUris.isNotEmpty() && !importPdf) NameDialog("Import images","Document name","",busy,{ importUris=emptyList() },validate={ documentNameConflict(it,state.documents) }) { name -> model.run {
+    if (importUris.isNotEmpty() && importPdf) {
+        fun cancelPassword() {
+            if (!busy) { importUris = emptyList(); importPassword = ""; wrongPassword = false }
+        }
+        FolioDialog(onDismissRequest = ::cancelPassword, title = { Text("Unlock PDF") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Enter the owner password to edit this PDF. The copy saved to Folio will be unprotected.")
+                OutlinedTextField(importPassword, { importPassword = it; wrongPassword = false },
+                    label = { Text("Owner password") }, singleLine = true, enabled = !busy,
+                    isError = wrongPassword, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                if (wrongPassword) Text("Check the owner password and try again.", color = MaterialTheme.colorScheme.error)
+            }
+        }, confirmButton = {
+            Button(enabled = !busy && importPassword.isNotEmpty(),
+                onClick = { reviewImport(importUris.single(), importPassword) }) { Text("Unlock") }
+        }, dismissButton = { TextButton(::cancelPassword, enabled = !busy) { Text("Cancel") } })
+    }
+    if(importUris.isNotEmpty() && !importPdf) NameDialog("Import images","Document name","",busy,{ importUris=emptyList() },imageCount = importUris.size,validate={ documentNameConflict(it,state.documents) }) { name -> model.run {
         val files = importUris
         val id = model.repository.create(name, folder)
         val first = withContext(Dispatchers.IO) {
@@ -1418,7 +1456,7 @@ private fun EmptyState(icon: ImageVector, title: String, message: String) {
 }
 
 @Composable
-internal fun NameDialog(title: String, label: String, initial: String, busy: Boolean, dismiss: () -> Unit, optional: Boolean = false, validate: (String)->String? = { null }, creation: Boolean = false, onSavedExit: (() -> Unit)? = null, save: (String) -> Unit) {
+internal fun NameDialog(title: String, label: String, initial: String, busy: Boolean, dismiss: () -> Unit, optional: Boolean = false, validate: (String)->String? = { null }, creation: Boolean = false, imageCount: Int = 0, onSavedExit: (() -> Unit)? = null, save: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf(initial) }
     val problem = when { name.trim().length>120 -> "Use 120 characters or fewer."; name.isNotEmpty() && name.isBlank() && !optional -> "Enter a name."; else -> validate(name.trim()) }
     val saveName = { keyboard: androidx.compose.ui.platform.SoftwareKeyboardController? ->
@@ -1427,10 +1465,10 @@ internal fun NameDialog(title: String, label: String, initial: String, busy: Boo
     }
     val canSave = (optional || name.isNotBlank()) && problem == null && !busy
     FolioDialog(onDismissRequest = dismiss, onExitComplete = onSavedExit, title = {
-        if (creation) {
+        if (creation || imageCount > 0) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
-                    Icon(Icons.Outlined.CameraAlt, null, Modifier.padding(10.dp).size(22.dp),
+                    Icon(if (imageCount > 0) Icons.Outlined.PhotoLibrary else Icons.Outlined.CameraAlt, null, Modifier.padding(10.dp).size(22.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
                 Text(title)
@@ -1440,6 +1478,7 @@ internal fun NameDialog(title: String, label: String, initial: String, busy: Boo
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val keyboard = LocalSoftwareKeyboardController.current
             if (creation) Text("Name your document, then add pages with the camera.")
+            if (imageCount > 0) Text(if (imageCount == 1) "Review 1 image before saving." else "Review $imageCount images before saving.")
             OutlinedTextField(
                 name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text(label) },
                 singleLine = true, isError = problem != null,
@@ -1452,7 +1491,9 @@ internal fun NameDialog(title: String, label: String, initial: String, busy: Boo
         }
     }, confirmButton = {
         val keyboard = LocalSoftwareKeyboardController.current
-        if (creation) Button(onClick = { saveName(keyboard) }, enabled = canSave) { Text("Save") }
+        if (creation || imageCount > 0) Button(onClick = { saveName(keyboard) }, enabled = canSave) {
+            Text(when (imageCount) { 0 -> "Save"; 1 -> "Review image"; else -> "Review images" })
+        }
         else TextButton(onClick = { saveName(keyboard) }, enabled = canSave) { Text("Save") }
     }, dismissButton = {
         Row { if(optional) TextButton(onClick={ name="" }) { Text("Reset name") }; TextButton(onClick = dismiss, enabled = !busy) { Text("Cancel") } }

@@ -12,8 +12,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -30,7 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -119,9 +116,8 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                 expandedHeight = documentBarHeight(), transparent = true, navigationIcon={
                 IconButton(onClick={ if(selected.isNotEmpty()) selected=emptyList() else back() }) { if(selected.isNotEmpty()) Icon(Icons.Outlined.Close,"Cancel selection") else Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back") }
             },actions={
-                IconButton(onClick={ grid=!grid; preferences.edit { putBoolean("documentGalleryGrid",grid) } }) { Icon(if(grid) Icons.AutoMirrored.Filled.List else Icons.Outlined.GridView,if(grid) "List view" else "Grid view") }
+                if (selected.isEmpty()) IconButton(onClick={ grid=!grid; preferences.edit { putBoolean("documentGalleryGrid",grid) } }) { Icon(if(grid) Icons.AutoMirrored.Filled.List else Icons.Outlined.GridView,if(grid) "List view" else "Grid view") }
                 if(doc!=null) IconButton(onClick={ sharing=true },enabled=scopedPages.isNotEmpty()) { Icon(Icons.Outlined.Share,if(selected.isEmpty()) "Share document" else "Share selected pages") }
-                if(selected.isNotEmpty()) IconButton(onClick={ deleting=true }) { Icon(Icons.Outlined.Delete,"Delete selected pages") }
                 if(doc!=null) Box {
                     FolioOverflowButton("Document actions", { documentMenu = true })
                     FolioOverflowMenu(documentMenu,{ documentMenu=false },if(selected.isEmpty()) doc.title else "${selected.size} selected") {
@@ -131,12 +127,10 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                             FolioMenuItem(label="Extract Text",onClick={ documentMenu=false; textPage=null; textScreen=true },enabled=pages.isNotEmpty())
                             MenuSeparator()
                             FolioMenuItem(label=if(doc.favorite) "Remove favorite" else "Favorite",onClick={ documentMenu=false; model.run { model.repository.favorite(doc.id) } })
-                        } else {
-                            FolioMenuItem(label="Apply filters",onClick={ documentMenu=false; filtering=true })
+                            MenuSeparator()
+                            FolioMenuItem(label="Make pages the same size", onClick={ documentMenu=false; sizing=true },
+                                enabled=!busy && scopedPages.size > 1)
                         }
-                        MenuSeparator()
-                        FolioMenuItem(label="Make pages the same size", onClick={ documentMenu=false; sizing=true },
-                            enabled=!busy && scopedPages.size > 1)
                         if (selected.isEmpty() && orderChanged) {
                             MenuSeparator()
                             FolioMenuItem("Reset to original page order", onClick = {
@@ -153,6 +147,15 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                         }
                         MenuSeparator()
                         FolioMenuItem(label="Select all pages",onClick={ documentMenu=false; selected=pages.map { it.id } },enabled=pages.isNotEmpty())
+                        if (selected.isNotEmpty()) {
+                            FolioMenuItem(if (grid) "List view" else "Grid view", onClick = {
+                                documentMenu = false
+                                grid = !grid
+                                preferences.edit { putBoolean("documentGalleryGrid", grid) }
+                            })
+                            MenuSeparator()
+                            FolioMenuItem("Delete selected pages", onClick = { documentMenu = false; deleting = true }, enabled = !busy)
+                        }
                     }
                 }
                 })
@@ -165,7 +168,14 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
         }
     },bottomBar={
         FolioActionTray(Modifier.navigationBarsPadding(), backdrop.takeIf { pages.isNotEmpty() }) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        if (selected.isNotEmpty()) {
+            val enabled = doc != null && !busy && scopedPages.isNotEmpty()
+            PageTools(3) {
+                PageTool("Filters", Icons.Outlined.Tune, enabled) { filtering = true }
+                PageTool("Page size", Icons.Outlined.AspectRatio, enabled) { sizing = true }
+                PageTool("Print", Icons.Outlined.Print, enabled, description = "Print document") { printing = true }
+            }
+        } else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick={ printing=true },enabled=doc!=null && scopedPages.isNotEmpty(),modifier=Modifier.heightIn(min=56.dp).semantics { contentDescription="Print document" }) {
                 Icon(Icons.Outlined.Print,null); Spacer(Modifier.width(8.dp)); Text("Print")
             }
@@ -203,7 +213,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                         Row(modifier,verticalAlignment=Alignment.CenterVertically) {
                             Checkbox(page.id in selectedSet,{ checked -> selected=if(checked) selected+page.id else selected-page.id },modifier=Modifier.semantics { contentDescription="Select ${if(page.pageName==null) "page ${page.position+1}" else page.label()}" })
                             PageCaption(page.label(), Modifier.weight(1f), grid)
-                            FolioOverflowButton("Actions for ${if(page.pageName==null) "page ${page.position+1}" else page.label()}", { pageAction = page })
+                            if (selected.isEmpty()) FolioOverflowButton("Actions for ${if(page.pageName==null) "page ${page.position+1}" else page.label()}", { pageAction = page })
                         }
                     }
                     Column(Modifier.animateItem().graphicsLayer { alpha = if (draggedPage == page.id) .30f else 1f }
@@ -218,7 +228,6 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
                             loadPreview = initialPreviews.ready, galleryOpacity = initialPreviews.opacity)
                         if(dragTarget==page.id) Surface(Modifier.align(Alignment.BottomStart).padding(6.dp),color=MaterialTheme.colorScheme.primaryContainer,shape=MaterialTheme.shapes.small) { Text(if(draggedPage==page.id) "Moving" else "Drop here",Modifier.padding(6.dp),style=MaterialTheme.typography.labelSmall) }
 
-                        if(page.id in selectedSet) Icon(Icons.Outlined.CheckCircle,"Selected",tint=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.TopEnd).padding(8.dp).background(MaterialTheme.colorScheme.primaryContainer,androidx.compose.foundation.shape.CircleShape))
                         if (searchMatch) SearchMatchBadge(Modifier.align(Alignment.BottomCenter).padding(6.dp), compact = !grid)
                     }
                     if(!grid) pageActions(Modifier.weight(1f))
@@ -230,7 +239,7 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
     }
     }
     if (sharing && doc != null) DocumentShareSheet(doc, scopedPages, model) { sharing = false }
-    if (sizing && doc != null && scopedPages.size > 1) {
+    if (sizing && doc != null && scopedPages.isNotEmpty()) {
         PageSizeSheet(scopedPages.first().layout(), null, 0, dismiss = { sizing = false }, pageCount = scopedPages.size, references = pages) { paper ->
             val ids = selectedSet.takeIf { it.isNotEmpty() }
             sizing = false
@@ -266,17 +275,22 @@ fun DocumentEditor(doc: Document?, model: LibraryViewModel, back: () -> Unit, sc
     }
     if(printing && doc!=null) DocumentPrintSheet(doc,scopedPages,model,selectionOnly=selected.isNotEmpty()) { printing=false }
     renaming?.let { page -> NameDialog("Rename page","Page name",page.pageName.orEmpty(),busy,{ renaming=null },optional=true) { name -> model.run { model.repository.renamePage(page.id,name); renaming=null } } }
-    if (deleting && doc != null) FolioDialog(onDismissRequest = { deleting = false }, title = { Text("Delete ${selected.size} pages?") }, text = { Text("Selected pages will move to Recycle Bin. You can restore them to this document.") }, confirmButton = {
+    if (deleting && doc != null) FolioDialog(onDismissRequest = { deleting = false }, title = { Text(if (selected.size == 1) "Delete this page?" else "Delete ${selected.size} pages?") }, text = { Text("Selected pages will move to Recycle Bin. You can restore them to this document.") }, confirmButton = {
         TextButton(colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick = { model.run { model.repository.deletePages(doc.id, selectedSet); selected = emptyList(); deleting = false } }) { Text("Move to Recycle Bin") }
     }, dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } })
     if (filtering) {
         val edits = rememberFilterEdits(documentId)
         FolioDialog(
             onDismissRequest = { if (!busy) filtering = false },
-            title = { Text("Apply filters to ${selected.size} pages") },
+            title = { Text(if (selected.size == 1) "Apply filters to this page" else "Apply filters to ${selected.size} pages") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    FilterPicker(edits, enabled = !busy)
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ edits.apply(Enhancement()) }, enabled = !busy) { Text("Reset") }
+                        Spacer(Modifier.weight(1f))
+                        FilterHistoryControls(edits, enabled = !busy)
+                    }
+                    FilterGrid(edits, enabled = !busy)
                     if (edits.settings.usesThreshold) CleanupControls(edits, enabled = !busy)
                 }
             },
@@ -430,28 +444,8 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
     val unifiedScanTray = draft && !adjustments &&
         LocalConfiguration.current.orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE
     @Composable fun compare(expanded: Boolean = false) {
-        val enabled = source != null && preview != null
-        val colors = MaterialTheme.colorScheme
-        FolioGlassSurface(shape = CircleShape, raised = false) {
-            Row(Modifier.selectableGroup().padding(2.dp)) {
-                for ((original, label) in listOf(true to "Before", false to "After")) {
-                    val active = before == original
-                    val textColor = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
-                    Box(
-                        Modifier.then(if (expanded) Modifier.weight(1f) else Modifier).clip(CircleShape)
-                            .then(if (active) Modifier.background(colors.primaryContainer.copy(
-                                alpha = if (enabled) 1f else .30f)) else Modifier)
-                            .selectable(selected = active, enabled = enabled, role = Role.RadioButton) { before = original }
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .padding(horizontal = if (draft) 3.dp else 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(label, style = if (draft) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                            maxLines = 1, softWrap = false,
-                            color = textColor.copy(alpha = if (enabled) 1f else .38f))
-                    }
-                }
-            }
+        PageComparison(before, enabled = source != null && preview != null, expanded = expanded, compact = draft) {
+            before = it
         }
     }
     fun swipePage(direction:Int) {
@@ -611,25 +605,8 @@ fun PageEditor(initialPageId: String, model: LibraryViewModel, back: () -> Unit,
                         TextButton(onClick={ filters.commit(); adjustments=false }) { Text("Done") }
                     }
                     val adjustmentScroll = rememberScrollState()
-                    val defaults = remember { Enhancement() }
                     Column(Modifier.weight(1f).filterScrollIndicator(adjustmentScroll).verticalScroll(adjustmentScroll).padding(horizontal=16.dp).semantics { contentDescription="Adjustment controls" },verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                        if (config.usesThreshold) CleanupControls(filters, enabled = source != null && !busy)
-                        Text("Light",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
-                        FolioRulerDial("Brightness", config.brightness.toFloat(), -80f..80f, defaults.brightness.toFloat(),
-                            change = { filters.preview(filters.settings.copy(brightness = it.toDouble())) }, finished = filters::commit)
-                        FolioRulerDial("Contrast", config.contrast.toFloat(), .5f..2f, defaults.contrast.toFloat(),
-                            change = { filters.preview(filters.settings.copy(contrast = it.toDouble())) }, finished = filters::commit)
-                        Text("Color",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
-                        FolioRulerDial("Saturation", config.saturation.toFloat(), 0f..2f, defaults.saturation.toFloat(),
-                            change = { filters.preview(filters.settings.copy(saturation = it.toDouble())) }, finished = filters::commit)
-                        Text("Detail",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
-                        FolioRulerDial("Sharpness", config.sharpness.toFloat(), 0f..2f, defaults.sharpness.toFloat(),
-                            change = { filters.preview(filters.settings.copy(sharpness = it.toDouble())) }, finished = filters::commit)
-                        if (config.usesThreshold) FolioRulerDial("Threshold", config.threshold.toFloat(), 0f..30f, defaults.threshold.toFloat(),
-                            change = { filters.preview(filters.settings.copy(threshold = it.toDouble())) }, finished = filters::commit)
-                        Text("Document",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
-                        FolioRulerDial("Shadow normalization", config.shadow.toFloat(), 0f..1f, defaults.shadow.toFloat(),
-                            change = { filters.preview(filters.settings.copy(shadow = it.toDouble())) }, finished = filters::commit)
+                        EnhancementDials(filters, source != null && !busy)
                         Spacer(Modifier.height(12.dp))
                     }
                 }

@@ -69,9 +69,13 @@ internal fun PageSizeSheet(initial: PageLayout, image: android.graphics.Bitmap?,
 
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
 
-            Text(if (pageCount == null) "Page size" else "Make pages the same size",style=MaterialTheme.typography.titleLarge)
+            Text(if (pageCount == null || pageCount == 1) "Page size" else "Make pages the same size",style=MaterialTheme.typography.titleLarge)
             if (pageCount != null) {
-                val scope = if (pageCount == references.size) "all $pageCount pages" else "$pageCount selected pages"
+                val scope = when (pageCount) {
+                    1 -> "the selected page"
+                    references.size -> "all $pageCount pages"
+                    else -> "$pageCount selected pages"
+                }
                 Text("Apply one paper size to $scope.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 

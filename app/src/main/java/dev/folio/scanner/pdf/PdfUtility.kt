@@ -59,7 +59,11 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
             val names=uris.map { name(it) }
             uris.forEachIndexed { i,u -> grant(u); copy(u,File(dir,"input-$i")) }
             val counts=if(kind=="images") emptyList() else uris.indices.map { engine.count(File(dir,"input-$it"),password) }
-            if(kind!="images") uris.indices.forEach { i -> engine.read(File(dir,"input-$i"),password).use { require(it.reader.isOpenedWithFullPermission) { "Use this PDF's owner password to edit or copy it." } } }
+            if(kind!="images") uris.indices.forEach { i -> engine.read(File(dir,"input-$i"),password).use { if (!it.reader.isOpenedWithFullPermission) {
+                val reason = "Use this PDF's owner password to edit or copy it."
+                if (initialImport) throw com.itextpdf.kernel.exceptions.BadPasswordException(reason)
+                else throw IllegalArgumentException(reason)
+            } } }
             if(initialImport) File(dir,"input-0").copyTo(File(dir,"import-original.pdf"))
             // Normalize protected inputs to an unprotected temporary copy; no password is persisted.
             if(kind!="images") uris.indices.forEach { i -> val input=File(dir,"input-$i"); val normalized=File(dir,"normalized.pdf"); engine.combine(listOf(PdfSource(input,(1..counts[i]).toList(),password=password)),normalized,names[i]) { _,_ -> ensureActive() }; check(input.delete() && normalized.renameTo(input)) }
@@ -81,7 +85,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
             val title=pdfFileStem(j.getJSONArray("names").getString(0))
             val edited=j.optBoolean("dirty");val output=File(folder(id,create=false),"import-result.pdf")
             try {
-                val source=if(edited) output.also {val job=currentCoroutineContext();engine.editUtility(File(folder(id,create=false),"input-0"),pages(id),it,title) {_,_->job.ensureActive()}}
+                val source=if(edited) output.also {val job=currentCoroutineContext();engine.editUtility(File(folder(id,create=false),"input-0"),pages(id),it,title,pipeline) {_,_->job.ensureActive()}}
                     else File(folder(id,create=false),if(j.optBoolean("initialImportProtected")) "input-0" else "import-original.pdf")
                 documents.importPdf(source,title,engine,newDocumentId=document)
             } finally {output.delete()}
@@ -153,7 +157,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         val output=File(folder(id),"folio-output.pdf")
         try {
             val job=currentCoroutineContext()
-            engine.editUtility(File(folder(id),"input-0"),pages(id),output,title) { _,_ -> job.ensureActive() }
+            engine.editUtility(File(folder(id),"input-0"),pages(id),output,title,pipeline) { _,_ -> job.ensureActive() }
             engine.count(output)
             val document=documents.importPdf(output,title,engine,
                 if(overwrite) j.getString("folioDocument") else null,if(overwrite) j.getString("folioHash") else null,if(overwrite) j.getLong("folioModifiedAt") else null)
@@ -232,7 +236,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         val selected=selectedUtilityPages(pages(id),selectedIds)
         val directory=File(context.cacheDir,"shared-pdfs").apply {mkdirs()}
         val output=File.createTempFile("gallery-",".pdf",directory)
-        try {val job=currentCoroutineContext();engine.editUtility(File(folder(id,create=false),"input-0"),selected,output,"Folio PDF") {_,_->job.ensureActive()};check(engine.count(output)==selected.size) {"PDF page verification failed."};output}
+        try {val job=currentCoroutineContext();engine.editUtility(File(folder(id,create=false),"input-0"),selected,output,"Folio PDF",pipeline) {_,_->job.ensureActive()};check(engine.count(output)==selected.size) {"PDF page verification failed."};output}
         catch(t:Throwable) {output.delete();throw t}
     }}
     /** Shared SAF publication: stream output and verify through the selected provider. */
@@ -247,7 +251,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         check(hash(file.inputStream()).contentEquals(hash(context.contentResolver.openInputStream(uri)!!))) { "Export verification failed. Retry." }
     }
     @Synchronized fun updatePages(id:String,pages:List<UtilityPage>) { require(pages.isNotEmpty()); save(id,session(id).put("pages",JSONArray(pages.map { it.json() })).put("dirty",true)) }
-    suspend fun preview(id:String,page:UtilityPage,edge:Int=1400,includeAnnotations:Boolean=false):Bitmap=withSessionResources(id) { requireActiveSession(id);renderPreview(id,page,edge,includeAnnotations) }
+    suspend fun preview(id:String,page:UtilityPage,edge:Int=1400,includeAnnotations:Boolean=false, filterResult: ((Boolean) -> Unit)? = null):Bitmap=withSessionResources(id) { requireActiveSession(id);renderPreview(id,page,edge,includeAnnotations,filterResult) }
     suspend fun galleryPreview(id:String,page:UtilityPage):Bitmap=withSessionResources(id) {withContext(Dispatchers.IO) {
         requireActiveSession(id)
         if (page.unchangedSource) {
@@ -265,9 +269,9 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
         try {val output=AtomicFile(cached);val stream=output.startWrite();try {check(bitmap.compress(Bitmap.CompressFormat.PNG,100,stream));output.finishWrite(stream)} catch(t:Throwable) {output.failWrite(stream);throw t};bitmap}
         catch(t:Throwable) {bitmap.recycle();throw t}
     }}
-    private suspend fun renderPreview(id:String,page:UtilityPage,edge:Int,includeAnnotations:Boolean):Bitmap=withContext(Dispatchers.IO) {
+    private suspend fun renderPreview(id:String,page:UtilityPage,edge:Int,includeAnnotations:Boolean,filterResult: ((Boolean) -> Unit)? = null):Bitmap=withContext(Dispatchers.IO) {
         val dir=folder(id,create=false); val file=File.createTempFile("view-",".pdf",dir)
-        try { engine.editUtility(File(dir,"input-0"),listOf(if(includeAnnotations) page else page.copy(ink=emptyList(),notes=emptyList())),file,"Preview"); engine.render(file,1,dir,edge=edge) } finally { file.delete() }
+        try { engine.editUtility(File(dir,"input-0"),listOf(if(includeAnnotations) page else page.copy(ink=emptyList(),notes=emptyList())),file,"Preview",pipeline,edge,filterResult); engine.renderSourcePage(file,1,edge) } finally { file.delete() }
     }
     suspend fun enqueue(id:String,target:Uri,tree:Boolean,title:String,selection:String="",splitQuality:PdfQuality?=null)=withContext(Dispatchers.IO) { synchronized(this@PdfUtility) {
         requireActiveSession(id)
@@ -358,7 +362,7 @@ class PdfUtility @Inject constructor(@ApplicationContext val context:Context,val
                     engine.generate(files,output,title,quality,progress=::report)
                 }
                 "generate" -> if (j.has("composition")) writeComposition(dir,j,output,title,quality,::report) else { val a=j.getJSONArray("images"); val l=j.getJSONArray("layouts"); engine.generate(List(a.length()) { File(a.getString(it)) },output,title,quality,progress=::report,layouts=List(l.length()) { val p=l.getJSONObject(it); PageLayout(p.getString("size"),p.getString("fit"),p.getDouble("width"),p.getDouble("height")) }) }
-                "edit" -> engine.editUtility(File(dir,"input-0"),pages(id),output,title,::report)
+                "edit" -> engine.editUtility(File(dir,"input-0"),pages(id),output,title,pipeline,progress=::report)
                 else -> error("Unknown PDF operation.")
             }
             publish(output,destination)

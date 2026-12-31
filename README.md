@@ -8,9 +8,9 @@
 
 </div>
 
-## [Folio 2.2.16](https://github.com/Rafin14/Folio/releases/tag/v2.2.16)
+## [Folio 2.2.18](https://github.com/Rafin14/Folio/releases/tag/v2.2.18)
 
-The universal APK is about 63% smaller. Scanning and Full Page OCR work offline from the first launch. Download the optional PDF layout model when you need it. [See what changed and how to update](CHANGELOG.md).
+Review PDFs before saving them to your library. Combine filters, compare the original with your edits and apply changes to selected pages. [See what changed](CHANGELOG.md).
 
 ## Screenshots and walkthrough
 

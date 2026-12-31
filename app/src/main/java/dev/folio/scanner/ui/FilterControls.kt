@@ -1,6 +1,17 @@
 package dev.folio.scanner.ui
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -134,6 +146,55 @@ internal fun FilterPicker(edits: FilterEdits, enabled: Boolean = true, showHisto
     }
 }
 
+/** Keep frequent presets in fixed positions. Expansion uses the host's vertical scroll. */
+@Composable
+internal fun FilterGrid(edits: FilterEdits, enabled: Boolean = true) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val favorites = remember { listOf("Black & White", "No Shadow", "Grayscale") }
+    val extras = remember { Enhancement.presets.filterNot { it in favorites } }
+    val chosen = edits.settings.activePresets
+    val colors = MaterialTheme.colorScheme
+    val scale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 248.dp * scale.coerceAtLeast(1f)) 2 else 1
+        FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val labels = favorites + (if (expanded) "Show less" else "All filters")
+            for (label in if (expanded) labels + extras else labels) {
+                val toggle = label !in Enhancement.presets
+                val active = label in chosen || label == "Original" && chosen.isEmpty()
+                val background by animateColorAsState(
+                    if (active) colors.primary else colors.surfaceContainerHigh.copy(alpha = .45f),
+                    tween(160), label = "Filter selection"
+                )
+                Surface(
+                    onClick = {
+                        if (toggle) expanded = !expanded else edits.apply(edits.settings.togglePreset(label))
+                    },
+                    enabled = enabled, shape = MaterialTheme.shapes.medium,
+                    color = background, contentColor = if (active) colors.onPrimary else colors.onSurface,
+                    border = if (active) null else BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                        if (!toggle) selected = active
+                    }
+                ) {
+                    Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                        if (active || toggle) Icon(if (active) Icons.Outlined.Check else Icons.Outlined.GridView,
+                            null, Modifier.size(17.dp))
+                        Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+    }
+    val hidden = chosen.filterNot { it in favorites }
+    if (!expanded && hidden.isNotEmpty()) Text(hidden.joinToString(" + "),
+        Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+}
+
 @Composable
 internal fun CleanupControls(edits: FilterEdits, enabled: Boolean) {
     val strength = edits.settings.cleanup
@@ -198,4 +259,27 @@ internal fun Modifier.filterScrollIndicator(scroll: ScrollState, horizontal: Boo
         drawRoundRect(colors.outlineVariant.copy(alpha = .48f), point(inset), barSize(track), corner)
         drawRoundRect(colors.primary.copy(alpha = .56f + .44f * emphasis.value), point(start), barSize(thumb), corner)
     }
+}
+
+@Composable
+internal fun EnhancementDials(filters: FilterEdits, enabled: Boolean) {
+    val defaults = remember { Enhancement() }
+    val config = filters.settings
+    if (config.usesThreshold) CleanupControls(filters, enabled = enabled)
+    Text("Light",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    FolioRulerDial("Brightness", config.brightness.toFloat(), -80f..80f, defaults.brightness.toFloat(),
+        change = { filters.preview(filters.settings.copy(brightness = it.toDouble())) }, finished = filters::commit)
+    FolioRulerDial("Contrast", config.contrast.toFloat(), .5f..2f, defaults.contrast.toFloat(),
+        change = { filters.preview(filters.settings.copy(contrast = it.toDouble())) }, finished = filters::commit)
+    Text("Color",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    FolioRulerDial("Saturation", config.saturation.toFloat(), 0f..2f, defaults.saturation.toFloat(),
+        change = { filters.preview(filters.settings.copy(saturation = it.toDouble())) }, finished = filters::commit)
+    Text("Detail",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    FolioRulerDial("Sharpness", config.sharpness.toFloat(), 0f..2f, defaults.sharpness.toFloat(),
+        change = { filters.preview(filters.settings.copy(sharpness = it.toDouble())) }, finished = filters::commit)
+    if (config.usesThreshold) FolioRulerDial("Threshold", config.threshold.toFloat(), 0f..30f, defaults.threshold.toFloat(),
+        change = { filters.preview(filters.settings.copy(threshold = it.toDouble())) }, finished = filters::commit)
+    Text("Document",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    FolioRulerDial("Shadow normalization", config.shadow.toFloat(), 0f..1f, defaults.shadow.toFloat(),
+        change = { filters.preview(filters.settings.copy(shadow = it.toDouble())) }, finished = filters::commit)
 }

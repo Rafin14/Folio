@@ -70,8 +70,16 @@ class PageTrashTest {
                 if(compose.onAllNodesWithContentDescription("Cancel selection").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithContentDescription("Cancel selection").performClick()
                 if(count>0) { compose.onNodeWithContentDescription("Preview page 1").performTouchInput { longClick() }; (2..count).forEach { compose.onNodeWithContentDescription("Preview page $it").performClick() } }
                 val bounds=compose.onNodeWithContentDescription("Print document").fetchSemanticsNode().boundsInRoot
-                assertEquals(initial.left,bounds.left,.1f); assertEquals(initial.top,bounds.top,.1f)
-                assertTrue(bounds.center.x<compose.activity.resources.displayMetrics.widthPixels/2f); assertTrue(bounds.center.y>compose.activity.resources.displayMetrics.heightPixels*.5f)
+                if (count == 0) {
+                    assertEquals(initial.left,bounds.left,.1f)
+                    assertEquals(initial.top,bounds.top,.1f)
+                } else {
+                    val filters = compose.onNodeWithText("Filters").fetchSemanticsNode().boundsInRoot
+                    val sizing = compose.onNodeWithText("Page size").fetchSemanticsNode().boundsInRoot
+                    assertTrue(filters.right <= sizing.left && sizing.right <= bounds.left)
+                    assertEquals(filters.center.y, bounds.center.y, 1f)
+                }
+                assertTrue(bounds.center.y > compose.activity.resources.displayMetrics.heightPixels * .5f)
                 compose.onNodeWithContentDescription("Document actions").performClick(); compose.onAllNodesWithText("Print selected pages").assertCountEquals(0); device.pressBack()
                 compose.onNodeWithContentDescription("Print document").performClick(); waitText("Print document")
                 compose.onNodeWithText("Open Android print preview").performClick()
@@ -80,7 +88,8 @@ class PageTrashTest {
                 device.pressBack()
             }
             compose.onNodeWithContentDescription("Preview page 2").performTouchInput { longClick() }
-            compose.onNodeWithContentDescription("Delete selected pages").performClick(); compose.onNodeWithText("Move to Recycle Bin").performClick()
+            compose.onNodeWithContentDescription("Document actions").performClick()
+            compose.onNodeWithText("Delete selected pages").performClick(); compose.onNodeWithText("Move to Recycle Bin").performClick()
             compose.waitUntil(20000) { runBlocking { repo.dao.pages(doc).size==2 } }
             compose.onNodeWithContentDescription("Back").performClick(); compose.onNodeWithContentDescription("Recycle Bin").performClick()
             waitText("Page from $title"); compose.onNodeWithContentDescription("Recycled page thumbnail").assertExists()

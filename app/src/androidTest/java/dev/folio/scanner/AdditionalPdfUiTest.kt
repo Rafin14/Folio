@@ -77,12 +77,13 @@ class AdditionalPdfUiTest {
                 compose.onNodeWithContentDescription("Open PDF page 12").assertIsDisplayed().performClick()
                 compose.waitUntil(15000) {compose.onAllNodesWithContentDescription("PDF page 12 canvas").fetchSemanticsNodes().isNotEmpty()}
                 compose.onNodeWithText("12 of 12").assertIsDisplayed()
-                compose.onNodeWithText("Rotate",substring=false).performScrollTo().performClick()
+                compose.onNodeWithText("Rotate",substring=false).performClick()
                 capture("$theme-gallery-selected-editor")
                 compose.onNodeWithContentDescription("PDF editor menu").performClick()
                 compose.onNodeWithText("Page gallery").performClick()
-                compose.onNodeWithContentDescription("PDF page gallery").performScrollToNode(hasContentDescription("Open PDF page 12"))
-                compose.onNodeWithContentDescription("Open PDF page 12").assertIsSelected()
+                // Returning restores the viewport without checking a page for batch actions.
+                compose.waitUntil(15000) { compose.onNodeWithContentDescription("Open PDF page 12").isDisplayed() }
+                compose.onNodeWithContentDescription("Open PDF page 12").assertIsNotSelected()
                 compose.waitUntil(15000) {compose.onAllNodes(hasContentDescription("Open PDF page 12") and SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription,"Preview loaded")).fetchSemanticsNodes().isNotEmpty()}
                 capture("$theme-gallery-selected")
                 assertArrayEquals(original,source.readBytes())
@@ -158,7 +159,7 @@ class AdditionalPdfUiTest {
             compose.waitUntil(15000) {compose.onAllNodesWithContentDescription("PDF page 2 canvas").fetchSemanticsNodes().isNotEmpty()}
             compose.onNodeWithText("2 of 2").assertIsDisplayed()
             compose.onNodeWithContentDescription("Enhanced page preview").assertDoesNotExist()
-            compose.onNodeWithText("Rotate",substring=false).performScrollTo().performClick()
+            compose.onNodeWithText("Rotate",substring=false).performClick()
             val id=utility.pending().single {it !in before}
             assertEquals(doc,utility.session(id).getString("folioDocument"))
             assertEquals(90,utility.pages(id)[1].rotation)

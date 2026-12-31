@@ -16,7 +16,7 @@ class ManagedPdfUiTest {
         compose.onNodeWithText("PDF workspace").performClick()
         compose.onNodeWithText("Edit PDF",substring=false).performScrollTo().performClick()
         compose.onNodeWithText("Select from Storage").assertIsDisplayed()
-        compose.onNodeWithText("Folio Documents").performClick()
+        compose.onNodeWithText("Folio PDFs").performClick()
         compose.onNodeWithText("Folio PDFs").assertIsDisplayed()
     }
     @Test fun workspaceSwipesBothWaysWithoutActivatingInSourceSelection() {
@@ -26,7 +26,7 @@ class ManagedPdfUiTest {
         compose.onNodeWithText("Import",substring=false).assertIsDisplayed()
         compose.onNodeWithText("PDF workspace").performClick()
         compose.onNodeWithText("Edit PDF",substring=false).performScrollTo().performClick()
-        compose.onNodeWithText("Folio Documents").assertIsDisplayed()
+        compose.onNodeWithText("Folio PDFs").assertIsDisplayed()
     }
 
     @Test fun workspaceSlidesWhileTheDockStaysAnchored() {

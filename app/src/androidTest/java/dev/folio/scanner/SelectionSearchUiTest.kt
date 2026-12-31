@@ -61,6 +61,43 @@ class SelectionSearchUiTest {
             assertEquals(3,pdfs.engine.count(File(combined.path))); capture("combined-sharesheet")
         } finally { device.pressBack(); runBlocking { repo.purgeForTest(a); repo.purgeForTest(b) } }
     }
+    @Test fun selectionToolsShowOnlyTheChosenScanScope() {
+        val name = "Project notes ${java.util.UUID.randomUUID().toString().take(8)}"
+        val doc = runBlocking { repo.create(name) }
+        try {
+            repeat(3) { page(doc) }
+            waitText(name)
+            compose.onNodeWithText(name).performClick()
+            compose.waitUntil(15000) { compose.onNodeWithContentDescription("Preview page 1").isDisplayed() }
+            compose.onNodeWithContentDescription("Preview page 1").performTouchInput { longClick() }
+            waitText("1 selected")
+            compose.onNodeWithText("Page size").performClick()
+            waitText("Apply one paper size to the selected page.")
+            compose.onNodeWithText("Cancel").performScrollTo().performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithText("Apply one paper size to the selected page.").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithContentDescription("Preview page 2").performScrollTo().performClick()
+            waitText("2 selected")
+            compose.onNodeWithContentDescription("Print document").assertIsDisplayed()
+            capture("batch")
+            compose.onNodeWithText("Filters").performClick()
+            waitText("Apply filters to 2 pages")
+            compose.onNodeWithText("No Shadow").performClick()
+            compose.onNodeWithText("No Shadow").assertIsSelected()
+            compose.waitForIdle()
+            capture("batch-filters")
+            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("Page size").performClick()
+            waitText("Apply one paper size to 2 selected pages.")
+            capture("batch-size")
+            compose.onNodeWithText("Cancel").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Document actions").performClick()
+            compose.onNodeWithText("Delete selected pages").performClick()
+            waitText("Delete 2 pages?")
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals(3, runBlocking { repo.dao.pages(doc).size })
+        } finally { runBlocking { repo.purgeForTest(doc) } }
+    }
+
     @Test fun pageSelectionPrintsAndSharesOnlySubsetAndPermanentDeletionKeepsDocument() {
         val doc=runBlocking { repo.create("Selected page actions") }; val device=UiDevice.getInstance(inst)
         try {
@@ -87,7 +124,8 @@ class SelectionSearchUiTest {
             compose.onNodeWithText("Share as PDF").performScrollTo().performClick()
             compose.waitUntil(60000) { device.hasObject(By.textContains("Sharing")) || device.hasObject(By.text("Quick Share")) || device.hasObject(By.pkg("com.android.intentresolver")) }
             assertEquals(2,runBlocking { temporaryPdfAssets(doc).last().pageCount }); device.pressBack(); waitText("2 selected")
-            compose.onNodeWithContentDescription("Delete selected pages").performClick(); compose.onNodeWithText("Move to Recycle Bin").performClick()
+            compose.onNodeWithContentDescription("Document actions").performClick()
+            compose.onNodeWithText("Delete selected pages").performClick(); compose.onNodeWithText("Move to Recycle Bin").performClick()
             compose.waitUntil(20000) { runBlocking { repo.dao.pages(doc).size==1 } }
             assertEquals(ids[1],runBlocking { repo.dao.pages(doc).single().id }); assertNull(runBlocking { repo.dao.document(doc)!!.trashedAt })
             compose.onNodeWithContentDescription("Print document").assertIsDisplayed()

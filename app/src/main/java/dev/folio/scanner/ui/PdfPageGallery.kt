@@ -54,13 +54,15 @@ internal fun cachedPdfGalleryPreview(session: String, page: UtilityPage): Bitmap
 /** Browse the existing temporary PDF copy, without creating Room documents or pages. */
 @Composable
 internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,managed:Boolean,
-    model:LibraryViewModel,selectedPage:Int,back:()->Unit,saveToFolio:(()->Unit)?=null,saving:Boolean=false,reordered:(List<UtilityPage>)->Unit={},searchMatch:Boolean=false,sourcePages:List<Page> = emptyList(),galleryReady:()->Unit = {},openPage:(Int)->Unit) {
+    model:LibraryViewModel,selectedPage:Int,back:()->Unit,saveToFolio:(()->Unit)?=null,saving:Boolean=false,importSaved:Boolean=false,reordered:(List<UtilityPage>)->Unit={},searchMatch:Boolean=false,sourcePages:List<Page> = emptyList(),galleryReady:()->Unit = {},openPage:(Int)->Unit) {
     val context=LocalContext.current
     val preferences=remember { context.getSharedPreferences("appearance",0) }
     var grid by rememberSaveable { mutableStateOf(preferences.getBoolean("pdfGalleryGrid",true)) }
     var selectedIds by rememberSaveable(id) {mutableStateOf(emptyList<String>())}
     var menu by remember {mutableStateOf(false)}
     var pageMenu by remember(id) { mutableStateOf<String?>(null) }
+    var filterIds by rememberSaveable(id) { mutableStateOf<List<String>?>(null) }
+    var keepSelected by rememberSaveable(id) { mutableStateOf(false) }
     var movingPage by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var exportIds by rememberSaveable {mutableStateOf(emptyList<String>())}
     var message by remember {mutableStateOf("")}
@@ -130,6 +132,24 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
         cached = ::cached,
         load = ::load)
     if (firstPreviews.ready) SideEffect { galleryReady() }
+    filterIds?.let { ids ->
+        PdfFilters(id, ordered, ids.toSet(), model.utility, { filterIds = null }) { result ->
+            filterIds = null
+            if (result != ordered) updateOrder(result)
+            selectedIds = emptyList()
+        }
+    }
+    if (keepSelected) FolioDialog(
+        onDismissRequest = { keepSelected = false },
+        title = { Text("Keep only selected pages?") },
+        text = { Text("Import ${selection.size} of ${ordered.size} pages. Your original PDF stays unchanged.") },
+        confirmButton = { Button(onClick = {
+            keepSelected = false
+            updateOrder(ordered.filter { it.id in selection })
+            selectedIds = emptyList()
+        }, enabled = !busy && selection.isNotEmpty()) { Text("Keep selected") } },
+        dismissButton = { TextButton({ keepSelected = false }) { Text("Cancel") } }
+    )
     movingPage?.let { key ->
         val index = ordered.indexOfFirst { it.id == key }
         if (index >= 0) MovePageDialog(index + 1, ordered.size, { movingPage = null }) { destination ->
@@ -141,14 +161,16 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
     }
     BackHandler {if(selection.isNotEmpty()) selectedIds=emptyList() else if(!busy && !saving) back()}
     val backdrop = rememberGalleryBackdrop(gridState)
-    val pageDetails = "${pages.size} pages · ${if(managed) "Folio PDF" else "Device PDF"}"
-    val save = saveToFolio.takeIf { selection.isEmpty() }
-    val saveLabel = if (saving) "Saving…" else "Save to Folio"
+    val importing = saveToFolio != null
+    val pageDetails = (if (pages.size == 1) "1 page" else "${pages.size} pages") +
+        " · " + when {
+            importing -> "Import PDF"
+            managed -> "Folio PDF"
+            else -> "Device PDF"
+        }
     Scaffold(topBar = {
         DocumentGlassHeader(backdrop) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val compact = maxWidth < 420.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-                val compactSaveWidth = maxWidth * .58f
                 Column {
                     FolioTopBar(title = {
                         DocumentBarTitle(title, if (selection.isEmpty()) null else "${selection.size} selected")
@@ -164,15 +186,15 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
                             Icon(if (grid) Icons.AutoMirrored.Filled.List else Icons.Outlined.GridView, if (grid) "List view" else "Grid view")
                         }
                         FolioOverflowButton("PDF gallery menu", { menu = true }, enabled = !busy)
-                        if (!compact && save != null) FilledTonalButton(onClick = save, enabled = !saving && !busy) { Text(saveLabel) }
                     })
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(pageDetails, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (compact && save != null) FilledTonalButton(onClick = save, enabled = !saving && !busy,
-                            modifier = Modifier.widthIn(max = compactSaveWidth),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { Text(saveLabel) }
+                        if (importSaved) Text("Saved to Folio", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        else if (importing && selection.isEmpty() && LocalDensity.current.fontScale < 1.4f) Text("Tap a page to edit", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -185,13 +207,43 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
                 })
                 MenuSeparator()
             }
+            if (!importing) FolioMenuItem("Filters", enabled = !busy, onClick = {
+                menu = false
+                filterIds = selection.toList()
+            })
             FolioMenuItem(label="Select all pages",onClick={selectedIds=pages.map {it.id};menu=false})
             FolioMenuItem(label="Clear selection",enabled=selection.isNotEmpty(),onClick={selectedIds=emptyList();menu=false})
         }
     },bottomBar={FolioActionTray(Modifier.navigationBarsPadding(), backdrop) {
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(message.isNotEmpty()) Text(message,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (importing) {
+            val active = !busy && !saving
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { filterIds = selection.toList() }, enabled = active,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(8.dp)) {
+                    Icon(Icons.Outlined.Tune, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Filters")
+                }
+                if (selection.isEmpty()) {
+                    Button(onClick = { saveToFolio?.invoke() }, enabled = active,
+                        modifier = Modifier.weight(1.5f).heightIn(min = 48.dp), contentPadding = PaddingValues(8.dp)) {
+                        Text(if (saving) "Saving…" else "Save to Folio")
+                    }
+                } else {
+                    FilledTonalButton(onClick = {
+                        updateOrder(ordered.map { if (it.id in selection) it.rotated() else it })
+                        selectedIds = emptyList()
+                    }, enabled = active, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(6.dp)) { Text("Rotate") }
+                    if (selection.size < pages.size) FilledTonalButton(onClick = { keepSelected = true },
+                        enabled = active, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(6.dp)) { Text("Keep only") }
+                    else TextButton({ selectedIds = emptyList() }, enabled = active, modifier = Modifier.weight(1f)) { Text("Done") }
+                }
+            }
+        } else BoxWithConstraints(Modifier.fillMaxWidth()) {
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val columns = when {
                 maxWidth >= 270.dp * fontScale -> 3
@@ -255,13 +307,14 @@ internal fun PdfPageGallery(id:String,pages:List<UtilityPage>,title:String,manag
                 }
                 val image = prepared ?: loaded
                 val checked=page.id in selection
-                val selected=checked || selection.isEmpty() && page.id==activePage
+                val selected=checked || searchMatch && selection.isEmpty() && page.id==activePage
                 val matched = searchMatch && page.id == activePage
                 val caption=if(dragging!=null && target==page.id && dragging!=page.id) "Move to position ${index+1}" else "Page ${index+1}"
                 @Composable fun PageMenu() {
                     FolioOverflowButton("Actions for PDF page ${index + 1}", { pageMenu = page.id },
                         enabled = !busy && !saving && selection.isEmpty())
                     FolioOverflowMenu(pageMenu == page.id, { pageMenu = null }, "Page ${index + 1}") {
+                        FolioMenuItem("Filters", onClick = { pageMenu = null; filterIds = listOf(page.id) })
                         FolioMenuItem("Move page to...", onClick = { pageMenu = null; movingPage = page.id },
                             enabled = ordered.size > 1 && !busy && !saving)
                     }

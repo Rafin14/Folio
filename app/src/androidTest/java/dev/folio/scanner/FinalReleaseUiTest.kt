@@ -38,6 +38,26 @@ class FinalReleaseUiTest {
         PdfDocument(PdfWriter(source)).use {pdf -> repeat(pageCount) {pdf.addNewPage(com.itextpdf.kernel.geom.PageSize(400f+it*100f,700f))}}
         return runBlocking {utility.open("edit",listOf(androidx.core.content.FileProvider.getUriForFile(context,"dev.folio.scanner.files",source)),initialImport=true)} to source
     }
+    @Test fun multipleImageReviewRequiresANameAndExplainsTheNextStep() {
+        var reviewed: String? = null
+        compose.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                FolioTheme("AMOLED") {
+                    NameDialog("Import images", "Document name", "", false, {}, imageCount = 4) { reviewed = it }
+                }
+            }
+        }
+        compose.onNodeWithText("Review 4 images before saving.").assertIsDisplayed()
+        compose.onNodeWithText("Review images").assertIsNotEnabled()
+        compose.onNodeWithText("Document name").performTextReplacement("Field notes")
+        compose.onNodeWithText("Review images").assertIsEnabled()
+        compose.waitForIdle()
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).waitForIdle()
+        screenshot("review-four-images")
+        compose.onNodeWithText("Review images").performClick()
+        compose.runOnIdle { assertEquals("Field notes", reviewed) }
+    }
+
     @Test fun pinchPanDrawingAndResetPreservePageNavigation() {
         val (id,source)=session()
         try {
@@ -50,7 +70,7 @@ class FinalReleaseUiTest {
             compose.waitForIdle()
             assertFalse(canvas.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].contains("1.0"))
             canvas.performTouchInput {swipeLeft()}
-            compose.onNodeWithText("1 of 3").assertExists()
+            compose.onNodeWithText("Page 1 of 3").assertExists()
             compose.onNodeWithText("Draw",substring=false).performClick()
             canvas.performTouchInput {swipe(center-Offset(25f,25f),center+Offset(25f,25f),400)}
             compose.waitUntil {utility.pages(id).first().ink.isNotEmpty()}
@@ -58,7 +78,7 @@ class FinalReleaseUiTest {
             compose.onNodeWithContentDescription("Fit page").performClick()
             compose.onNodeWithText("Drawing",substring=false).performClick()
             canvas.performTouchInput {swipeLeft()}
-            compose.waitUntil {compose.onAllNodesWithText("2 of 3").fetchSemanticsNodes().isNotEmpty()}
+            compose.waitUntil {compose.onAllNodesWithText("Page 2 of 3").fetchSemanticsNodes().isNotEmpty()}
             assertEquals(3,utility.pages(id).size)
         } finally {runBlocking {utility.discard(id)};source.delete()}
     }
@@ -151,7 +171,7 @@ class FinalReleaseUiTest {
         }
     }
 
-    @Test fun pdfFooterFitsAndExportOpensAtLargeText() {
+    @Test fun importFooterFitsAndFiltersOpenAtLargeText() {
         val (id, source) = session()
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         try {
@@ -167,10 +187,10 @@ class FinalReleaseUiTest {
                         }
                     }
                 }
-                compose.waitUntil(15000) { compose.onNodeWithText("Export").isDisplayed() }
+                compose.waitUntil(15000) { compose.onNodeWithText("Save to Folio").isDisplayed() }
                 val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
                 val minimum = 48f * context.resources.displayMetrics.density
-                val labels = listOf("Print", "Share", "Export")
+                val labels = listOf("Filters", "Save to Folio")
                 val actions = labels.map { label ->
                     compose.onNode(hasText(label) and hasClickAction()).assertIsDisplayed().assertIsEnabled()
                         .fetchSemanticsNode().boundsInRoot
@@ -181,15 +201,28 @@ class FinalReleaseUiTest {
                 }
                 assertTrue("Footer actions must not overlap", actions.zipWithNext().none { (a, b) -> a.overlaps(b) })
                 compose.onNodeWithText("Save to Folio").assertIsDisplayed()
-                compose.onNodeWithText("3 pages · Device PDF").assertIsDisplayed()
+                compose.onNodeWithText("3 pages · Import PDF").assertIsDisplayed()
                 device.waitForIdle()
                 Thread.sleep(1000)
                 screenshot(if (scale == 1f) "pdf-footer-narrow" else "pdf-footer-large-text")
+                compose.onNodeWithContentDescription("PDF page gallery").performTouchInput { swipeUp() }
+                compose.waitForIdle()
+                val last = compose.onNodeWithContentDescription("Select PDF page 3").fetchSemanticsNode().boundsInRoot
+                assertTrue("Last page controls must scroll above the tray", last.bottom <= actions.minOf { it.top })
             }
-            compose.onNodeWithText("Export").performTouchInput { click() }
-            assertTrue("Export should open Android's file picker",
-                device.wait(Until.hasObject(By.pkg(Pattern.compile("com\\.(google\\.)?android\\.documentsui"))), 20000))
-            device.pressBack()
+            compose.onNodeWithText("Export").assertDoesNotExist()
+            compose.onNodeWithText("Filters").performTouchInput { click() }
+            compose.waitUntil(15000) { compose.onNodeWithText("Apply to all 3 pages").isDisplayed() }
+            val title = compose.onNode(hasText("Filters") and hasAnyAncestor(isDialog()))
+            title.assertIsDisplayed()
+            title.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { read ->
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                assertTrue(read(layouts))
+                assertEquals(1, layouts.single().lineCount)
+                assertFalse(layouts.single().isLineEllipsized(0))
+            }
+            screenshot("import-filters-large-text")
+            compose.onNodeWithContentDescription("Cancel filters").performClick()
         } finally {
             runBlocking { utility.discard(id) }
             source.delete()

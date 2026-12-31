@@ -64,7 +64,7 @@ class PdfWorkspaceUiTest {
         try {
             openSession(id)
             compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("Close PDF editor").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Rotate",substring=false).performScrollTo().performClick()
+            compose.onNodeWithText("Rotate",substring=false).performClick()
             val pages=utility.pages(id)
             compose.onNodeWithContentDescription("Close PDF editor").performClick()
             compose.waitUntil(10000) { compose.onAllNodesWithContentDescription("PDF page gallery").fetchSemanticsNodes().isNotEmpty() }
@@ -134,7 +134,7 @@ class PdfWorkspaceUiTest {
         try {
             openSession(id)
             compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("PDF page 1 canvas").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Draw",substring=false).performScrollTo().performClick()
+            compose.onNodeWithText("Draw",substring=false).performClick()
             compose.onNodeWithContentDescription("PDF page 1 canvas").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(width*.35f,height*.3f),androidx.compose.ui.geometry.Offset(width*.65f,height*.6f),700) }
             device.pressBack()
             compose.onNodeWithText("Export",substring=false).performClick()
@@ -202,7 +202,7 @@ class PdfWorkspaceUiTest {
             openSession(id)
             compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("PDF page 1 canvas").fetchSemanticsNodes().isNotEmpty() }
             compose.onAllNodesWithText("Note",substring=false).assertCountEquals(0)
-            compose.onNodeWithText("Draw",substring=false).performScrollTo().performClick(); compose.onNodeWithText("Bold").performScrollTo().performClick(); compose.onNodeWithContentDescription("Drawing color 4").performScrollTo().performClick()
+            compose.onNodeWithText("Draw",substring=false).performClick(); compose.onNodeWithText("Bold").performScrollTo().performClick(); compose.onNodeWithContentDescription("Drawing color 4").performScrollTo().performClick()
             compose.onNodeWithContentDescription("PDF page 1 canvas").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(width*.35f,height*.3f),androidx.compose.ui.geometry.Offset(width*.65f,height*.6f),700) }
             androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack(); compose.onAllNodesWithText("Leave with unsaved changes?").assertCountEquals(0); compose.onNodeWithText("Draw",substring=false).assertExists()
             compose.waitForIdle(); Thread.sleep(350)
@@ -211,15 +211,17 @@ class PdfWorkspaceUiTest {
             }
             compose.onNodeWithContentDescription("PDF page 1 canvas").performTouchInput { swipeLeft() }
             compose.waitUntil(10000) { compose.onAllNodesWithText("2 of 3").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Rotate",substring=false).performScrollTo().performClick()
-            compose.onNodeWithContentDescription("Arrange PDF pages").performClick()
+            compose.onNodeWithText("Rotate",substring=false).performClick()
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
+            compose.onNodeWithText("Arrange PDF pages").performClick()
             val original=utility.pages(id)
             val first=compose.onNodeWithContentDescription("Drag to reorder ${original[0].id}").fetchSemanticsNode().boundsInRoot
             val third=compose.onNodeWithContentDescription("Drag to reorder ${original[2].id}").fetchSemanticsNode().boundsInRoot
             compose.onNodeWithContentDescription("Drag to reorder ${original[0].id}").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f,third.center.y-first.center.y),800); up() }
             compose.onNodeWithText("Done",substring=false).performClick()
             assertEquals(original[0].id,utility.pages(id).last().id)
-            compose.onNodeWithText("Delete",substring=false).performScrollTo().performClick(); compose.onNodeWithText("Cancel",substring=false).performClick()
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
+            compose.onNodeWithText("Delete page",substring=false).performClick(); compose.onNodeWithText("Cancel",substring=false).performClick()
             fun closeGallery() {
                 compose.waitUntil(10000) { compose.onAllNodesWithContentDescription("PDF page gallery").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithContentDescription("Back", substring = false).performClick()
@@ -258,7 +260,8 @@ class PdfWorkspaceUiTest {
         try {
             openSession(id)
             compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("PDF page 1 canvas").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Replace",substring=false).performScrollTo().performClick(); compose.onNodeWithText("Choose Folio page").performClick()
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
+            compose.onNodeWithText("Replace",substring=false).performClick(); compose.onNodeWithText("Choose Folio page").performClick()
             compose.onNodeWithContentDescription("Open Folio document "+runBlocking { utility.documents.dao.document(doc)!!.title }).performClick(); compose.onNodeWithContentDescription("Choose Folio Replacement copy fixture").performClick(); compose.onNodeWithText("Use selected page").performClick()
             compose.waitUntil(30000) { compose.onAllNodesWithContentDescription("Crop corners").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Confirm crop").performClick()
@@ -268,7 +271,8 @@ class PdfWorkspaceUiTest {
             assertEquals(originals.drop(1),utility.pages(id).drop(1))
             compose.onNodeWithContentDescription("PDF page 1 canvas").performTouchInput { swipeLeft() }
             compose.waitUntil(10000) { compose.onAllNodesWithText("2 of 3").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Replace",substring=false).performScrollTo().performClick(); compose.onNodeWithText("Use Folio scanner").performClick()
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
+            compose.onNodeWithText("Replace",substring=false).performClick(); compose.onNodeWithText("Use Folio scanner").performClick()
             compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("Live camera preview").fetchSemanticsNodes().isNotEmpty() }
             compose.waitUntil(30000) {
                 var streaming=false
@@ -303,7 +307,8 @@ class PdfWorkspaceUiTest {
             compose.waitUntil(30000) { compose.onAllNodesWithContentDescription("PDF page 2 canvas").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("PDF page 2 canvas").assertIsDisplayed().performTouchInput { swipeLeft() }
             compose.waitUntil(10000) { compose.onAllNodesWithText("3 of 3").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Replace",substring=false).performScrollTo().performClick(); compose.onNodeWithText("Choose device image or PDF").performClick()
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
+            compose.onNodeWithText("Replace",substring=false).performClick(); compose.onNodeWithText("Choose device image or PDF").performClick()
             val device=androidx.test.uiautomator.UiDevice.getInstance(instrumentation)
             var image=device.wait(Until.findObject(By.text(imageName)),5000) ?: device.wait(Until.findObject(By.descStartsWith("$imageName,")),5000)
             if(image==null) { device.findObject(By.desc("Show roots"))?.click(); device.wait(Until.findObject(By.text("Downloads")),10000)?.click(); image=device.wait(Until.findObject(By.text(imageName)),5000) ?: device.wait(Until.findObject(By.descStartsWith("$imageName,")),5000) }

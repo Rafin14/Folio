@@ -46,11 +46,13 @@ class GallerySourceUiTest {
             capture("library-list")
             compose.onNodeWithText("Gallery sample A").performClick();waitDescription("Preview page 1");gridMode()
             compose.onNodeWithContentDescription("Preview page 1").performTouchInput {longClick()};waitText("1 selected")
-            listMode();compose.onNodeWithContentDescription("Preview page 1").assertIsSelected();capture("document-list-selected")
+            compose.onNodeWithContentDescription("Document actions").performClick()
+            compose.onNodeWithText("List view").performClick()
+            compose.onNodeWithContentDescription("Preview page 1").assertIsSelected();capture("document-list-selected")
             compose.onNodeWithContentDescription("Select page 2").performClick();waitText("2 selected")
             compose.activityRule.scenario.recreate();waitText("2 selected")
-            compose.onNodeWithContentDescription("Grid view").assertIsDisplayed()
             compose.onNodeWithContentDescription("Cancel selection").performClick()
+            compose.onNodeWithContentDescription("Grid view").assertIsDisplayed()
             compose.onNodeWithContentDescription("Actions for page 2").performClick();compose.onNodeWithText("Move earlier",substring=false).performClick()
             compose.waitUntil(15000) {runBlocking {repo.dao.pages(a).map {it.id}}==ids.reversed()}
             gridMode();compose.onNodeWithContentDescription("List view").assertIsDisplayed();capture("document-grid")
@@ -185,12 +187,15 @@ class GallerySourceUiTest {
             page(scan,0);waitText("PDF workspace");compose.onNodeWithText("PDF workspace").performClick()
             listOf("Split PDF" to "split","Merge PDF" to "merge","PDF to Image" to "raster").forEach {(label,kind) ->
                 compose.onNodeWithText(label,substring=false).performScrollTo().performClick()
-                compose.onNodeWithText("Select from Storage").assertIsDisplayed();compose.onNodeWithText("Folio Documents").assertIsDisplayed();capture("$kind-source")
+                compose.onNodeWithText("Select from Storage").assertIsDisplayed();compose.onNodeWithText("Folio PDFs").assertIsDisplayed();capture("$kind-source")
                 compose.onNodeWithText("Select from Storage").performClick()
-                assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),15000));device.waitForIdle()
-                repeat(4) {if(device.hasObject(By.pkg("com.google.android.documentsui"))) {device.pressBack();device.waitForIdle()}}
+                // Advance Compose through the source dialog exit before waiting on the system picker.
+                compose.waitForIdle()
+                val picker = By.pkg(java.util.regex.Pattern.compile("com\\.(google\\.)?android\\.documentsui"))
+                assertTrue(device.wait(Until.hasObject(picker),15000));device.waitForIdle()
+                repeat(4) {if(device.hasObject(picker)) {device.pressBack();device.waitForIdle()}}
                 waitText("Split PDF")
-                compose.onNodeWithText(label,substring=false).performScrollTo().performClick();compose.onNodeWithText("Folio Documents").performClick();waitDescription("Open Folio document Source PDF")
+                compose.onNodeWithText(label,substring=false).performScrollTo().performClick();compose.onNodeWithText("Folio PDFs").performClick();waitDescription("Open Folio document Source PDF")
                 compose.onNodeWithText("Folio PDFs").assertIsDisplayed();compose.onNodeWithContentDescription("Open Folio document Source scan").assertDoesNotExist()
                 capture("$kind-folio-picker")
                 compose.onNodeWithContentDescription("Open Folio document Source PDF").performClick();val pending=utility.pending().toSet()
@@ -199,7 +204,7 @@ class GallerySourceUiTest {
                 val id=utility.pending().single {it !in pending};sessions+=id
                 assertEquals(kind,utility.session(id).getString("kind"));assertEquals(2,utility.session(id).getJSONArray("counts").getInt(0))
                 if(kind=="merge") {
-                    waitText("Add PDF");compose.onNodeWithText("Add PDF").performScrollTo().performClick();compose.onNodeWithText("Folio Documents").performClick();waitDescription("Open Folio document Source PDF")
+                    waitText("Add PDF");compose.onNodeWithText("Add PDF").performScrollTo().performClick();compose.onNodeWithText("Folio PDFs").performClick();waitDescription("Open Folio document Source PDF")
                     compose.onNodeWithContentDescription("Open Folio document Source scan").assertDoesNotExist();capture("merge-add-folio-picker")
                     compose.onNodeWithContentDescription("Open Folio document Source PDF").performClick();compose.onNodeWithText("Open PDF").performClick()
                     compose.waitUntil(30000) {utility.session(id).getJSONArray("order").length()==2}
@@ -211,7 +216,7 @@ class GallerySourceUiTest {
                 compose.onAllNodesWithText("Discard operation").onLast().performClick();waitText("Discard Changes and Leave")
                 compose.onNodeWithText("Discard Changes and Leave").performClick();compose.waitUntil(20000) {!utility.folder(id,create=false).exists()};waitText("Split PDF")
             }
-            compose.onNodeWithText("Edit PDF",substring=false).performScrollTo().performClick();compose.onNodeWithText("Folio Documents").performClick();waitDescription("Open Folio document Source PDF")
+            compose.onNodeWithText("Edit PDF",substring=false).performScrollTo().performClick();compose.onNodeWithText("Folio PDFs").performClick();waitDescription("Open Folio document Source PDF")
             compose.onNodeWithText("Folio PDFs").assertIsDisplayed();compose.onNodeWithContentDescription("Open Folio document Source scan").assertDoesNotExist();capture("edit-folio-picker")
             compose.onNodeWithContentDescription("Close Folio selection").performClick()
             compose.onNodeWithText("Generate PDF",substring=false).performScrollTo().performClick()

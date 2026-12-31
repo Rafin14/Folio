@@ -246,7 +246,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
             val latest = withContext(Dispatchers.IO) { utility.session(id) }
             if (id != sessionId || leaving) return@run
             when {
-                importIntoFolio && latest.has("initialImportDocument") &&
+                latest.has("initialImportDocument") &&
                     !latest.optBoolean("initialImportSaved") -> cancelImport = true
                 latest.optBoolean("dirty") -> unsaved = true
                 else -> leaveSession(id)
@@ -417,8 +417,26 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
                 }) sourcePages else emptyList()
         }
         Box(Modifier.fillMaxSize().then(folioSectionEntrance(gallery, animateInitial = false))) {
-        if(gallery) PdfPageGallery(sessionId,pageState,pdfFileStem(session.getJSONArray("names").getString(0)),session.has("folioDocument"),model,selectedPdfPage,{ close() },saveToFolio=if(importIntoFolio && session.has("initialImportDocument") && (!session.optBoolean("initialImportSaved") || session.optBoolean("dirty"))) { {val id=sessionId;model.run {utility.persistInitialImport(id);savedFolio=true;revision++}} } else null,saving=busy,reordered={ordered -> val activeId=pageState.getOrNull(selectedPdfPage)?.id;selectedPdfPage=ordered.indexOfFirst {it.id==activeId}.coerceAtLeast(0);revision++},searchMatch=searchMatch,sourcePages=storedPages,galleryReady=galleryReady) {index -> selectedPdfPage=index;searchMatch=false;gallery=false}
-        else PdfUtilityEditor(sessionId,pageState,model,::close,{ choosingExport=true },{ revision++ },initialPage=selectedPdfPage,showGallery={gallery=true},pageSelected={selectedPdfPage=it})
+        val importing = session.has("initialImportDocument") && (!session.optBoolean("initialImportSaved") || session.optBoolean("dirty"))
+        if(gallery) PdfPageGallery(sessionId, pageState, pdfFileStem(session.getJSONArray("names").getString(0)),
+            session.has("folioDocument"), model, selectedPdfPage, { close() },
+            saveToFolio = if (importing) { {
+                val id = sessionId
+                model.run {
+                    utility.persistInitialImport(id)
+                    savedFolio = true
+                    revision++
+                }
+            } } else null,
+            saving = busy, importSaved = !importing && session.optBoolean("initialImportSaved"), reordered = { ordered ->
+                val activeId = pageState.getOrNull(selectedPdfPage)?.id
+                selectedPdfPage = ordered.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+                revision++
+            }, searchMatch = searchMatch, sourcePages = storedPages, galleryReady = galleryReady
+        ) { index -> selectedPdfPage = index; searchMatch = false; gallery = false }
+        else PdfUtilityEditor(sessionId, pageState, model, ::close, { choosingExport = true }, { revision++ },
+            initialPage = selectedPdfPage, showGallery = { gallery = true }, pageSelected = { selectedPdfPage = it },
+            importing = importing)
         }
     } else Scaffold(modifier=Modifier.workspaceSwipe(sessionId.isEmpty() && !busy && !chooseSource && !chooseManaged && !chooseDocs && !licenses,false,back),topBar={ Box(motion.fillMaxWidth()) { FolioTopBar(title={ Text(if (splitCount != null) "Split PDF" else "PDF workspace") },navigationIcon={ IconButton(onClick=::close,enabled=!busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back") } },actions={if(sessionId.isNotEmpty()) Box {
         FolioOverflowButton("PDF operation menu", { operationMenu = true })
@@ -553,7 +571,7 @@ fun PdfWorkspace(documentId:String?,model:LibraryViewModel,back:()->Unit,open:(S
     },::pickDevice,{
         chooseSource=false
         if(kind=="generate") chooseDocs=true else chooseManaged=true
-    },{ chooseSource=false }, options = if (kind != "ocr") null else ({
+    },{ chooseSource=false }, pdfOnly = !analysis && kind != "generate", options = if (kind != "ocr") null else ({
         val status by layoutStore.state.collectAsStateWithLifecycle()
         Column {
             OcrMode.entries.reversed().forEach { mode ->

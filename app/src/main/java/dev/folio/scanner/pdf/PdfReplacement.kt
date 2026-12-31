@@ -10,7 +10,7 @@ import java.util.UUID
 suspend fun PdfUtility.replacementTargetLayout(id:String,page:UtilityPage):PageLayout=withContext(Dispatchers.IO) {
     val copy=File.createTempFile("replacement-size-",".pdf",folder(id))
     try {
-        engine.editUtility(File(folder(id),"input-0"),listOf(page.copy(ink=emptyList(),notes=emptyList())),copy,"Replacement size")
+        engine.editUtility(File(folder(id),"input-0"),listOf(page.copy(ink=emptyList(),notes=emptyList(),enhancement=dev.folio.scanner.processing.Enhancement())),copy,"Replacement size",pipeline)
         engine.read(copy).use { pdf -> pdf.getPage(1).pageSizeWithRotation.let { PageLayout("Custom","Fit",it.width*25.4/72,it.height*25.4/72) } }
     } finally { copy.delete() }
 }

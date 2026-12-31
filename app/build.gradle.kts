@@ -61,8 +61,8 @@ android {
             "dev.folio.scanner.play" else "dev.folio.scanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "2.2.16"
+        versionCode = 22
+        versionName = "2.2.18"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
         val webClient = local.getProperty("folio.google.webClientId", "").trim()

@@ -1,5 +1,18 @@
 # Folio release notes
 
+## [2.2.18](https://github.com/Rafin14/Folio/releases/tag/v2.2.18)
+
+### PDF filters and import review
+
+- Swipe through the filter strip and combine presets such as Black & White and No Shadow. The active filters stay listed below the strip. Tap **Before** to see the original and **After** to return to your edits.
+- Apply changes to one page, selected pages or the whole PDF. Supported edits preserve selectable text. Some PDF graphics and images may stay unchanged.
+- Use **Filters**, **Draw**, **Rotate** or **More** in the page editor. Tap **Done** to return to review, then **Save to Folio** to keep a copy. Your source file stays unchanged.
+
+### Images and scans
+
+- See how many images you’re importing before review.
+- Select scanned pages to filter, resize or print them together. Find deletion and view options in the document menu.
+
 ## [2.2.16](https://github.com/Rafin14/Folio/releases/tag/v2.2.16)
 
 ### A smaller download

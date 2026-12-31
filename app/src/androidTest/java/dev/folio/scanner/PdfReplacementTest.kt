@@ -143,7 +143,8 @@ class PdfReplacementTest {
                 val model=ViewModelProvider(activity)[LibraryViewModel::class.java]
                 activity.setContent { FolioTheme { PdfUtilityEditor(id,utility.pages(id),model,{},{},{}) } }
             }
-            compose.waitUntil(20000) { compose.onAllNodesWithText("Replace",substring=false).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(20000) { compose.onAllNodesWithContentDescription("PDF editor menu").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
             compose.onNodeWithText("Replace",substring=false).performClick(); compose.onNodeWithText("Choose device image or PDF").performClick()
             val device=UiDevice.getInstance(inst)
             fun clickNative(selector:BySelector):Boolean {
@@ -178,7 +179,8 @@ class PdfReplacementTest {
             val sourceImage=Bitmap.createBitmap(500,1000,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
             val imageBytes=try { java.io.ByteArrayOutputStream().use { sourceImage.compress(Bitmap.CompressFormat.JPEG,95,it); it.toByteArray() } } finally { sourceImage.recycle() }
             context.contentResolver.openOutputStream(imageUri!!)!!.use { it.write(imageBytes) }
-            compose.waitUntil(20000) { compose.onAllNodesWithText("Replace",substring=false).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(20000) { compose.onAllNodesWithContentDescription("PDF editor menu").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("PDF editor menu").performClick()
             compose.onNodeWithText("Replace",substring=false).performClick(); compose.onNodeWithText("Choose device image or PDF").performClick()
             device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")),10000); Thread.sleep(500)
             if(!device.hasObject(By.text(imageName))) { clickNative(By.desc("Show roots")); clickNative(By.text("Downloads")) }

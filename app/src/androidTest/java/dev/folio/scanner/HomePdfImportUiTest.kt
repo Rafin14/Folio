@@ -52,7 +52,7 @@ class HomePdfImportUiTest {
     @Test fun homeImageImportUsesExistingCropAndAcceptPipelineWithoutPdfBadge() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val utility=EntryPointAccessors.fromApplication(context,PdfWorkerDependencies::class.java).utility()
-        val title="Home image acceptance ${UUID.randomUUID()}";val name="$title.jpg"
+        val title="Field notes ${UUID.randomUUID().toString().take(8)}";val name="$title.jpg"
         val bitmap=android.graphics.Bitmap.createBitmap(480,640,android.graphics.Bitmap.Config.ARGB_8888).apply {eraseColor(android.graphics.Color.WHITE)}
         val bytes=try {ByteArrayOutputStream().apply {bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,98,this)}.toByteArray()} finally {bitmap.recycle()}
         val uri=context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
@@ -63,7 +63,12 @@ class HomePdfImportUiTest {
             compose.onNodeWithText("Import",substring=false).performClick();pickNative(name)
             compose.waitUntil(20000) {compose.onAllNodesWithText("Import images").fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty()}
             compose.onNodeWithText("Document name").performTextReplacement(title)
-            compose.onNodeWithText("Save",substring=false).performClick()
+            compose.onNodeWithText("Review 1 image before saving.").assertIsDisplayed()
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).apply {
+                waitForIdle()
+                takeScreenshot(java.io.File(context.getExternalFilesDir(null), "import-name.png"))
+            }
+            compose.onNodeWithText("Review image",substring=false).performClick()
             compose.waitUntil(30000) {compose.onAllNodesWithContentDescription("Crop corners").fetchSemanticsNodes().isNotEmpty()}
             compose.onNodeWithText("Confirm crop").performClick()
             compose.waitUntil(30000) {compose.onAllNodes(hasText("Accept page") and isEnabled()).fetchSemanticsNodes().isNotEmpty()}
@@ -79,6 +84,39 @@ class HomePdfImportUiTest {
             context.contentResolver.delete(uri,null,null)
         }
     }
+    @Test fun ownerPasswordIsRequestedOnlyWhenNeededAndCanBeRetried() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "Locked ${UUID.randomUUID()}.pdf"
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+        })!!
+        try {
+            val properties = WriterProperties().setStandardEncryption("read".toByteArray(), "owner".toByteArray(),
+                0, EncryptionConstants.ENCRYPTION_AES_128)
+            context.contentResolver.openOutputStream(uri)!!.use { output ->
+                PdfDocument(PdfWriter(output, properties)).use { it.addNewPage() }
+            }
+            fun waitFor(label: String) = compose.waitUntil(30000) {
+                compose.onAllNodesWithText(label).fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty()
+            }
+            compose.onNodeWithText("Import").performClick()
+            pickNative(name)
+            waitFor("Unlock PDF")
+            compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("read")
+            compose.onNodeWithText("Unlock").performClick()
+            waitFor("Check the owner password and try again.")
+            compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("owner")
+            compose.onNodeWithText("Unlock").performClick()
+            waitFor("Save to Folio")
+            compose.onNodeWithContentDescription("Back").performClick()
+            waitFor("Discard Import")
+            compose.onNodeWithText("Discard Import").performClick()
+            waitFor("Import")
+        } finally { context.contentResolver.delete(uri, null, null) }
+    }
+
     @Test fun homePickerReviewsBeforePersistentImportAndKeepsNativeSource() {
         val inst=InstrumentationRegistry.getInstrumentation();val context=inst.targetContext
         val utility=EntryPointAccessors.fromApplication(context,PdfWorkerDependencies::class.java).utility()
@@ -95,23 +133,19 @@ class HomePdfImportUiTest {
         try {
             compose.onNodeWithText("Import",substring=false).performClick()
             pickNative(name)
-            waitText("Review PDF before import")
-            assertNull(runBlocking {utility.documents.dao.allDocuments().firstOrNull {it.title==title}})
-            compose.onNodeWithText("Review PDF",substring=false).performClick()
+            waitText("Save to Folio")
+            compose.onNodeWithText("Export").assertDoesNotExist()
             compose.waitUntil(30000) {compose.onAllNodesWithContentDescription("Open PDF page 1").fetchSemanticsNodes().isNotEmpty()}
             compose.onNodeWithContentDescription("Open PDF page 1").performClick()
             compose.waitUntil(30000) {compose.onAllNodesWithContentDescription("PDF page 1 canvas").fetchSemanticsNodes().isNotEmpty()}
             assertNull(runBlocking {utility.documents.dao.allDocuments().firstOrNull {it.title==title}})
-            compose.onNodeWithText("Export",substring=false).performClick()
-            waitText("Import PDF into Folio")
-            compose.onNodeWithText("Output filename").performTextReplacement(title)
-            compose.onNodeWithText("Import PDF into Folio").performScrollTo().performClick()
+            compose.onNodeWithText("Export").assertDoesNotExist()
+            compose.onNodeWithText("Done").performClick()
+            waitText("Save to Folio")
+            compose.onNodeWithText("Save to Folio").performClick()
             compose.waitUntil(60000) {runBlocking {utility.documents.dao.allDocuments().any {it.title==title && it.importedPdf && it.pageCount==2}}}
             document=runBlocking {utility.documents.dao.allDocuments().single {it.title==title}.id}
-            compose.waitUntil(30000) {compose.onAllNodesWithText("PDF saved in Folio").fetchSemanticsNodes().isNotEmpty()}
-            compose.onNodeWithText("Overwrite Existing PDF in Folio").assertExists()
-            compose.onNodeWithText("Save as New PDF in Folio").assertExists()
-            compose.onNodeWithText("Save to Storage").assertExists()
+            waitText("Saved to Folio")
             compose.onNodeWithContentDescription("Back").performClick()
             waitText(title);compose.onNode(hasText(title) and hasText("PDF",substring=false)).assertExists()
             compose.activityRule.scenario.recreate();waitText(title);compose.onNode(hasText(title) and hasText("PDF",substring=false)).assertExists()

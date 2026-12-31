@@ -1,5 +1,7 @@
 package dev.folio.scanner.pdf
 
+import dev.folio.scanner.processing.ImagePipeline
+import dev.folio.scanner.processing.Enhancement
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -129,14 +131,22 @@ class PdfEngine @Inject constructor() {
     }
 
     /** Copy original PDF objects and draw page-associated vector ink/text on the visible page. */
-    fun editUtility(source:File,pages:List<UtilityPage>,output:File,title:String,progress:(Int,Int)->Unit={ _,_ -> }) {
+    fun editUtility(source:File,pages:List<UtilityPage>,output:File,title:String,
+                    pipeline: ImagePipeline, edge: Int = 3200, filterResult: ((Boolean) -> Unit)? = null, progress:(Int,Int)->Unit={ _,_ -> }) {
         require(pages.size in 1..500)
         read(source).use { original -> PdfDocument(writer(output, "")).use { out ->
             metadata(out,title)
             pages.forEachIndexed { index,edit ->
                 progress(index,pages.size)
-                if(edit.replacement.isEmpty()) original.copyPagesTo(edit.source,edit.source,out)
-                else read(File(edit.replacement)).use { it.copyPagesTo(1,1,out) }
+                fun copyFrom(input: PdfDocument, number: Int) {
+                    if (edit.enhancement == Enhancement()) input.copyPagesTo(number, number, out)
+                    else {
+                        val changed = copyEnhancedPage(input, number, out, edit.enhancement, pipeline, edge)
+                        filterResult?.invoke(changed)
+                    }
+                }
+                if (edit.replacement.isEmpty()) copyFrom(original, edit.source)
+                else read(File(edit.replacement)).use { copyFrom(it, 1) }
                 val page=out.getPage(out.numberOfPages)
                 page.setRotation((page.rotation+edit.rotation)%360)
                 page.setIgnorePageRotationForContent(true)

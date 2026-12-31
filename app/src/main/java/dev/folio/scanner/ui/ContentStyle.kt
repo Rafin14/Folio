@@ -347,6 +347,7 @@ internal fun FolioMenuItem(label:String,onClick:()->Unit,enabled:Boolean=true) {
         destructive -> Icons.Outlined.Delete
         label.contains("Print") -> Icons.Outlined.Print
         label.contains("Share") -> Icons.Outlined.Share
+        label == "Replace" -> Icons.Outlined.SwapHoriz
         label.contains("Rename") -> Icons.Outlined.DriveFileRenameOutline
         label.contains("Duplicate") -> Icons.Outlined.ContentCopy
         label.contains("Rotate") -> Icons.Outlined.Rotate90DegreesCw

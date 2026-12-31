@@ -16,6 +16,8 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -50,7 +52,7 @@ import java.io.File
 import java.util.UUID
 
 @Composable
-internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:LibraryViewModel,back:()->Unit,export:()->Unit,changed:()->Unit,initialPage:Int=0,showGallery:(()->Unit)?=null,pageSelected:((Int)->Unit)?=null) {
+internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:LibraryViewModel,back:()->Unit,export:()->Unit,changed:()->Unit,initialPage:Int=0,showGallery:(()->Unit)?=null,pageSelected:((Int)->Unit)?=null,importing:Boolean=false) {
     val utility=model.utility
     var pages by remember(id) { mutableStateOf(initialPages) }
     val pager=rememberPagerState(initialPage=initialPage.coerceIn(0,pages.lastIndex),pageCount={ pages.size })
@@ -64,6 +66,7 @@ internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:Lib
     var drawing by rememberSaveable { mutableStateOf(false) }
     var zoomedPage by remember {mutableStateOf<String?>(null)}
     var operationMenu by remember {mutableStateOf(false)}
+    var filtering by rememberSaveable { mutableStateOf(false) }
     var organize by rememberSaveable { mutableStateOf(false) }
     var replace by rememberSaveable { mutableStateOf(false) }
     var choosePage by rememberSaveable { mutableStateOf(false) }
@@ -101,35 +104,73 @@ internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:Lib
             val page=requireNotNull(pages.firstOrNull { it.id==replacementTarget }) { "The replacement target is no longer available. Cancel and choose the page again." }
             val pdf=File(utility.folder(id),"replacement-${UUID.randomUUID()}.pdf")
             withContext(Dispatchers.IO) { utility.engine.generate(listOf(result),pdf,"Replacement page",layouts=listOf(layout)) }
-            update(page.copy(replacement=pdf.path,rotation=0,ink=emptyList(),notes=emptyList()))
+            update(page.copy(replacement=pdf.path,enhancement=dev.folio.scanner.processing.Enhancement(),rotation=0,ink=emptyList(),notes=emptyList()))
             replacementFile=""
         }
     }; return }
+    if (filtering) PdfFilters(id, pages, setOf(current.id), utility, { filtering = false }) { result ->
+        filtering = false
+        if (result != pages) model.run {
+            withContext(Dispatchers.IO) { utility.updatePages(id, result) }
+            pages = result
+            changed()
+        }
+    }
     fun leave() { if(drawing) drawing=false else back() }
     BackHandler { leave() }
-    Scaffold(topBar={ FolioTopBar(title={ Text("${pager.currentPage+1} of ${pages.size}",maxLines=1) },navigationIcon={ FilledTonalButton(onClick=export,enabled=!busy,modifier=Modifier.padding(start=8.dp)) { Text("Export") } },actions={ Box {
-        FolioOverflowButton("PDF editor menu", { operationMenu = true })
-        FolioOverflowMenu(operationMenu,{operationMenu=false},"Edit PDF") {
-            if(showGallery!=null) FolioMenuItem(label="Page gallery",onClick={operationMenu=false;showGallery()})
-            FolioMenuItem(label="Save and Export",enabled=!busy,onClick={operationMenu=false;export()})
-            MenuSeparator()
-            FolioMenuItem(label="Arrange PDF pages",onClick={operationMenu=false;organize=true})
-        }
-    }; IconButton(onClick={ organize=true }) { Icon(Icons.Outlined.ViewList,"Arrange PDF pages") }; IconButton(onClick=::leave,enabled=!busy) { Icon(Icons.Outlined.Close,"Close PDF editor") } }) },bottomBar={
+    val toolsEnabled = !busy && !pager.isScrollInProgress
+    Scaffold(topBar = {
+        FolioTopBar(title = {
+            Text(if (importing) "Page ${pager.currentPage + 1} of ${pages.size}" else "${pager.currentPage+1} of ${pages.size}",
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }, navigationIcon = {
+            IconButton(onClick = ::leave, enabled = !busy) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close PDF editor")
+            }
+        }, actions = {
+            if (current.ink.isNotEmpty()) IconButton(
+                onClick = { update(current.copy(ink = current.ink.dropLast(1))) }, enabled = toolsEnabled
+            ) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo drawing") }
+            if (importing) TextButton(onClick = { drawing = false; back() }, enabled = !busy) { Text("Done") }
+            else FilledTonalButton(onClick = export, enabled = !busy, modifier = Modifier.padding(end = 8.dp)) { Text("Export") }
+        })
+    }, bottomBar = {
         FolioActionTray(Modifier.navigationBarsPadding()) {
-            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                FilterChip(drawing,{ drawing=!drawing },label={ Text(if(drawing) "Drawing" else "Draw") })
-                OutlinedButton(onClick={ update(current.rotated()) }) { Icon(Icons.Outlined.Rotate90DegreesCw,null); Text("Rotate") }
-                OutlinedButton(onClick={ model.run { val layout=utility.replacementTargetLayout(id,current); targetWidth=layout.widthMm; targetHeight=layout.heightMm; replacementTarget=current.id; replace=true } },enabled=!busy) { Text("Replace") }
-                OutlinedButton(colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error),onClick={ remove=true },enabled=pages.size>1) { Text("Delete") }
-                OutlinedButton(onClick={ update(current.copy(ink=current.ink.dropLast(1))) },enabled=current.ink.isNotEmpty()) { Text("Undo drawing") }
+            Text(when {
+                drawing -> "Turn off drawing to swipe between pages."
+                importing -> "Done returns to import"
+                else -> "Swipe between pages. Export saves a new file."
+            }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp))
+            PageTools(4) {
+                PageTool("Filters", Icons.Outlined.Tune, toolsEnabled) { drawing = false; filtering = true }
+                PageTool(if (drawing) "Drawing" else "Draw", Icons.Outlined.Edit, toolsEnabled, active = drawing) {
+                    drawing = !drawing
+                }
+                PageTool("Rotate", Icons.Outlined.Rotate90DegreesCw, toolsEnabled) { update(current.rotated()) }
+                PageTool("More", Icons.Outlined.MoreHoriz, toolsEnabled, description = "PDF editor menu") { operationMenu = true }
+            }
+            FolioOverflowMenu(operationMenu, { operationMenu = false }, "Page ${pager.currentPage + 1}") {
+                FolioMenuItem("Replace", onClick = {
+                    operationMenu = false
+                    val target = current
+                    model.run {
+                        val layout = utility.replacementTargetLayout(id, target)
+                        targetWidth = layout.widthMm
+                        targetHeight = layout.heightMm
+                        replacementTarget = target.id
+                        replace = true
+                    }
+                }, enabled = toolsEnabled)
+                FolioMenuItem("Arrange PDF pages", onClick = { operationMenu = false; organize = true }, enabled = toolsEnabled)
+                if (showGallery != null && !importing) FolioMenuItem("Page gallery", onClick = { operationMenu = false; showGallery() })
+                if (!importing) FolioMenuItem("Save and Export", enabled = !busy, onClick = { operationMenu = false; export() })
+                MenuSeparator()
+                FolioMenuItem("Delete page", onClick = { operationMenu = false; remove = true }, enabled = toolsEnabled && pages.size > 1)
             }
             if(drawing) Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 palette.forEachIndexed { i,color -> Surface(onClick={ inkColor=color.toArgb() },shape=MaterialTheme.shapes.small,color=color,border=BorderStroke(if(inkColor==color.toArgb()) 2.dp else 1.dp,colors.outline),modifier=Modifier.size(48.dp).padding(2.dp).semantics { contentDescription="Drawing color ${i+1}" }) {} }
                 listOf(.002f,.004f,.009f).forEachIndexed { i,w -> FilterChip(pen==w,{ pen=w },label={ Text(listOf("Fine","Medium","Bold")[i]) }) }
-            }
-            Text(if(drawing) "Draw on the page. Turn Draw off to swipe." else "Swipe between pages. Export saves a new file.",style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
             }
         }
     }) { padding -> HorizontalPager(pager,Modifier.fillMaxSize().padding(padding),userScrollEnabled=!drawing && !busy && zoomedPage!=current.id,key={ pages[it].id }) { index ->
@@ -140,7 +181,8 @@ internal fun PdfUtilityEditor(id:String,initialPages:List<UtilityPage>,model:Lib
         var rotationTarget by remember(page.id) { mutableFloatStateOf(page.rotation.toFloat()) }
         LaunchedEffect(page.rotation) { if((rotationTarget.toInt()%360)!=page.rotation) rotationTarget+=90f }
         val angle by animateFloatAsState(rotationTarget,tween(240),label="Page rotation")
-        LaunchedEffect(page.id,page.replacement,page.rotation) {
+        LaunchedEffect(page.id,page.replacement,page.rotation,page.enhancement) {
+            error = ""
             try { val loaded=utility.preview(id,page); val old=image; image=loaded; displayedRotation=rotationTarget; old?.recycle() } catch(t:CancellationException) { throw t } catch(t:Exception) { error="Could not render this page." }
         }
         DisposableEffect(page.id) { onDispose { image?.recycle() } }
